@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# 编辑器和系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*~
+
+# 你自己的项目清单：里面是你本机的信箱路径，不要提交。
+# 仓库里只放 extras/tower-ui-projects.example.json，复制一份改名再填。
+extras/tower-ui-projects.json
+
+# 塔台的本机记录（正常情况下它们不在仓库目录里；万一用 --state-dir 指到了这里，也别提交）
+tower-ui-state.json
+tower-ui-requests.json
+tower-v24-*.json
+tower-v25-local.json
+tower-v24-crash.txt
+tower-sound.wav
+edge-profile-*/
+
+# 信箱本身是项目数据，不属于这个仓库。在仓库目录里做试验时别把它带上来
+信箱*/
+mailbox*/
+_work/
+*.tmp
+*.log
+
+# 打包产物
+*.zip
+dist/
+build/
