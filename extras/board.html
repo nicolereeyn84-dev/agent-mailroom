@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>信箱总览看板</title>
+<!--
+  One-page overview of an agent-mailroom mailbox. Optional: the mailbox works without it.
+  Two ways to feed it, same page:
+    1. python extras/make_board.py --root <mailbox>   writes a copy of this page with the data inside it.
+    2. Open this file directly and pick the mailbox folder (reads it in the browser, nothing is uploaded).
+  No network access, no dependencies. Mailbox text is always inserted as plain text, never as HTML.
+-->
+<style>
+:root {
+  --bg: #f4f5f7; --card: #ffffff; --ink: #1c2128; --dim: #5f6b7a; --line: #dfe3e8;
+  --accent: #2f6fde; --ok: #1f8a4c; --warn: #b26a00; --bad: #c0392b;
+  --ok-bg: #e6f4ec; --warn-bg: #fff3dc; --bad-bg: #fde8e6; --chip: #eef1f5;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171c; --card: #1d2229; --ink: #e6e9ee; --dim: #9aa5b3; --line: #2f3742;
+    --accent: #6ea3ff; --ok: #5fd08f; --warn: #f0b354; --bad: #ff8a7d;
+    --ok-bg: #173324; --warn-bg: #3b2e12; --bad-bg: #40201d; --chip: #2a313b;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 15px/1.55 "Segoe UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; }
+header { padding: 18px 20px 10px; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: baseline; }
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 15px; margin: 0 0 10px; letter-spacing: .02em; }
+h2 small { font-weight: 400; color: var(--dim); margin-left: 6px; }
+.meta { color: var(--dim); font-size: 13px; }
+main { padding: 0 20px 40px; display: grid; gap: 14px; grid-template-columns: repeat(12, 1fr); max-width: 1400px; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; grid-column: span 12; min-width: 0; }
+@media (min-width: 900px) { .half { grid-column: span 6; } }
+.tiles { display: flex; flex-wrap: wrap; gap: 10px; }
+.tile { flex: 1 1 130px; background: var(--chip); border-radius: 8px; padding: 10px 12px; }
+.tile b { display: block; font-size: 24px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.tile span { color: var(--dim); font-size: 13px; }
+.tile.warn { background: var(--warn-bg); } .tile.warn b { color: var(--warn); }
+.tile.bad { background: var(--bad-bg); } .tile.bad b { color: var(--bad); }
+.people { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+.person { border: 1px solid var(--line); border-radius: 8px; padding: 12px; min-width: 0; }
+.person h3 { margin: 0 0 6px; font-size: 16px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.badge { font-size: 12px; font-weight: 500; padding: 1px 8px; border-radius: 999px; background: var(--chip); color: var(--dim); white-space: nowrap; }
+.badge.ok { background: var(--ok-bg); color: var(--ok); } .badge.warn { background: var(--warn-bg); color: var(--warn); }
+.badge.bad { background: var(--bad-bg); color: var(--bad); } .badge.now { background: var(--accent); color: #fff; }
+dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; }
+dt { color: var(--dim); font-size: 13px; white-space: nowrap; } dd { margin: 0; overflow-wrap: anywhere; }
+ul.rows { list-style: none; margin: 0; padding: 0; }
+ul.rows > li { padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+ul.rows > li:first-child { border-top: 0; padding-top: 0; }
+.sub { color: var(--dim); font-size: 13px; }
+.empty { color: var(--dim); font-size: 14px; }
+.arrow { color: var(--dim); margin: 0 4px; }
+details > summary { cursor: pointer; }
+details pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--chip); padding: 10px; border-radius: 6px;
+  font: 13px/1.5 Consolas, "Cascadia Mono", monospace; max-height: 420px; overflow: auto; margin: 8px 0 0; }
+button, input[type=text], input[type=number] { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; }
+button { cursor: pointer; } button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+input[type=number] { width: 70px; } input[type=text] { width: 110px; }
+.controls { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-left: auto; font-size: 13px; color: var(--dim); }
+.controls label { display: flex; gap: 6px; align-items: center; }
+#pick { padding: 40px 20px; text-align: center; }
+#pick p { color: var(--dim); max-width: 560px; margin: 8px auto; }
+.notice { background: var(--warn-bg); color: var(--warn); border-radius: 8px; padding: 8px 12px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>信箱总览看板</h1>
+  <span class="meta" id="source"></span>
+  <div class="controls" id="controls" hidden>
+    <label>用户的代号 <input type="text" id="cfg-human" placeholder="如 owner"></label>
+    <label>没查信算超时 <input type="number" id="cfg-stale" min="1"> 分钟</label>
+    <label>没发信提醒 <input type="number" id="cfg-nudge" min="1"> 分钟</label>
+    <button id="refresh">刷新</button>
+    <button id="repick">换一个信箱</button>
+  </div>
+</header>
+
+<div id="pick">
+  <button class="primary" id="choose">选择「信箱」文件夹</button>
+  <p>选共享项目里的信箱文件夹（里面有 <code>format</code>、<code>participants</code>）。选它的上一层也可以。文件只在这台电脑的浏览器里读取，不会上传。</p>
+  <p>不想每次都选：运行 <code>python extras/make_board.py --root 信箱路径</code>，会生成一个打开就能看的页面。</p>
+  <input type="file" id="fallback" webkitdirectory multiple hidden>
+  <p class="notice" id="pick-error" hidden></p>
+</div>
+
+<main id="board" hidden>
+  <section><div class="tiles" id="tiles"></div></section>
+  <section id="sec-attention"><h2>需要注意</h2><ul class="rows" id="attention"></ul></section>
+  <section><h2>谁在干嘛</h2><div class="people" id="people"></div></section>
+  <section class="half"><h2>等用户拍板<small id="human-note"></small></h2><ul class="rows" id="decisions"></ul></section>
+  <section class="half"><h2>谁在等谁</h2><ul class="rows" id="waits"></ul></section>
+  <section class="half"><h2>公共待办池</h2><ul class="rows" id="pool"></ul></section>
+  <section class="half"><h2>最近的信<small>点开看正文</small></h2><ul class="rows" id="letters"></ul></section>
+</main>
+
+<script type="application/json" id="snapshot">null</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+
+// ---------- settings (remembered per browser; the page works without storage) ----------
+const cfg = { human: "", stale: 30, nudge: 30 };
+try { Object.assign(cfg, JSON.parse(localStorage.getItem("mailroom-board") || "{}")); } catch (e) {}
+function saveCfg() { try { localStorage.setItem("mailroom-board", JSON.stringify(cfg)); } catch (e) {} }
+
+// ---------- small helpers ----------
+function el(tag, props, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) { if (k === "class") node.className = v; else if (k === "title") node.title = v; else node[k] = v; }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) node.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  return node;
+}
+function minutesSince(stamp, now) { const t = Date.parse(stamp); return isNaN(t) ? null : Math.max(0, Math.floor((now - t) / 60000)); }
+function ago(mins) {
+  if (mins == null) return "时间未知";
+  if (mins < 1) return "刚刚"; if (mins < 60) return mins + " 分钟前";
+  if (mins < 1440) return Math.floor(mins / 60) + " 小时 " + (mins % 60) + " 分钟前";
+  return Math.floor(mins / 1440) + " 天前";
+}
+function clock(stamp) { const d = new Date(stamp); return isNaN(d) ? "" : d.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }); }
+function number(id) { return parseInt(String(id).split("-").pop(), 10) || 0; }
+
+// ---------- turn the mailbox files into one picture ----------
+// files: { "participants/claude-code/info.json": "<text>", ... } with paths relative to the mailbox folder.
+function buildState(files, cfg, now) {
+  const json = p => { try { return JSON.parse(files[p].replace(/^﻿/, "")); } catch (e) { return null; } };
+  const paths = Object.keys(files), state = { problems: [] };
+  const each = (re, fn) => { for (const p of paths) { const m = p.match(re); if (m) { const data = json(p); if (data) fn(m, data, p); else state.problems.push("读不了：" + p); } } };
+  const launch = files["launch/info.json"] ? json("launch/info.json") : null;
+  state.mailboxId = launch && launch.mailbox_id || null;
+  const people = {};
+  each(/^participants\/([^/]+)\/info\.json$/, m => { people[m[1]] = { id: m[1], heartbeat: null, focus: null, sent: [], unread: [], waitsOnMe: [] }; });
+  each(/^participants\/([^/]+)\/heartbeat\.json$/, (m, d) => { if (people[m[1]]) people[m[1]].heartbeat = d; });
+  each(/^participants\/([^/]+)\/focus\.json$/, (m, d) => { if (people[m[1]]) people[m[1]].focus = d; });
+  const receipts = {};
+  each(/^participants\/([^/]+)\/receipts\/([^/]+)\/info\.json$/, (m, d) => { receipts[m[1] + "|" + m[2]] = d.read || true; });
+  const letters = [];
+  each(/^participants\/([^/]+)\/sent\/([^/]+)\/info\.json$/, (m, d, p) => {
+    const to = Array.isArray(d.to) ? d.to : [];
+    letters.push({ id: d.id || m[2], from: d.from || m[1], to, subject: d.subject || "", reply: d.reply || null, sent: d.sent || null,
+      body: files[p.replace(/info\.json$/, "letter.md")] || null,
+      readBy: to.filter(w => receipts[w + "|" + m[2]]), unreadBy: to.filter(w => !receipts[w + "|" + m[2]]) });
+  });
+  letters.sort((a, b) => (Date.parse(b.sent) || 0) - (Date.parse(a.sent) || 0) || number(b.id) - number(a.id));
+  for (const l of letters) { if (people[l.from]) people[l.from].sent.push(l); for (const w of l.unreadBy) if (people[w]) people[w].unread.push(l); }
+  const closed = {};
+  each(/^participants\/([^/]+)\/closed\/([^/]+)\/info\.json$/, m => { closed[m[1] + "|" + m[2]] = true; });
+  const waits = [];
+  each(/^participants\/([^/]+)\/waiting\/([^/]+)\/info\.json$/, (m, d) => {
+    if (!closed[m[1] + "|" + m[2]]) waits.push({ owner: m[1], key: d.key || m[2], on: d.on, need: d.need || "", since: d.since || null });
+  });
+  waits.sort((a, b) => (Date.parse(a.since) || 0) - (Date.parse(b.since) || 0));
+  const pool = [];
+  each(/^pool\/([^/]+)\/info\.json$/, (m, d) => {
+    const claim = files["pool/" + m[1] + "/claim/info.json"] ? json("pool/" + m[1] + "/claim/info.json") : null;
+    const done = files["pool/" + m[1] + "/done/info.json"] ? json("pool/" + m[1] + "/done/info.json") : null;
+    pool.push({ key: d.key || m[1], title: d.title || "", detail: d.detail || "", by: d.by || "", added: d.added || null,
+      state: done ? "done" : claim ? "claimed" : "open", claimedBy: claim && claim.by, claimedAt: claim && claim.at,
+      result: done && done.result, doneAt: done && done.at });
+  });
+  const order = { open: 0, claimed: 1, done: 2 };
+  pool.sort((a, b) => order[a.state] - order[b.state] || a.key.localeCompare(b.key));
+
+  const ids = Object.keys(people).sort();
+  const human = cfg.human && people[cfg.human] ? cfg.human : ids.find(p => /^(owner|user|human|boss)$/.test(p)) || "";
+  state.human = human; state.humanMissing = !!(cfg.human && !people[cfg.human]);
+  for (const w of waits) if (people[w.on]) people[w.on].waitsOnMe.push(w);
+
+  // one status line per participant
+  for (const p of Object.values(people)) {
+    p.isHuman = p.id === human;
+    const hb = p.heartbeat || {};
+    p.checkedMins = hb.last_check ? minutesSince(hb.last_check, now) : null;
+    p.lastLetter = p.sent[0] || null;
+    p.silentMins = p.lastLetter ? minutesSince(p.lastLetter.sent, now) : null;
+    p.oldestUnreadMins = p.unread.length ? Math.max(...p.unread.map(l => minutesSince(l.sent, now) || 0)) : null;
+    if (p.isHuman) p.health = { text: "用户", tone: "" };
+    else if (hb.paused) p.health = { text: "已暂停自动查信", tone: "" };
+    else if (p.checkedMins == null) p.health = { text: "没开过查信", tone: "" };
+    else if (p.checkedMins >= cfg.stale) p.health = { text: p.checkedMins + " 分钟没查信", tone: "bad" };
+    else p.health = { text: "在查信 · " + ago(p.checkedMins), tone: "ok" };
+  }
+
+  // what a person should look at first
+  const attention = [];
+  const forHuman = human ? waits.filter(w => w.on === human) : [];
+  for (const w of forHuman) attention.push({ tone: "warn", text: "等你拍板：" + w.need, sub: w.owner + " 在等 · " + ago(minutesSince(w.since, now)) });
+  for (const p of Object.values(people)) {
+    if (p.isHuman) continue;
+    if (p.health.tone === "bad") attention.push({ tone: "bad", text: p.id + " 已经 " + p.checkedMins + " 分钟没查信", sub: "可能在埋头干活，也可能停了。去对那个对话说一声「去看信」。" });
+    if (p.unread.length && p.oldestUnreadMins >= cfg.stale) attention.push({ tone: "bad", text: p.id + " 有 " + p.unread.length + " 封信超过 " + cfg.stale + " 分钟没读",
+      sub: p.unread.map(l => l.id).join("、") });
+    if (p.waitsOnMe.length && (p.silentMins == null || p.silentMins >= cfg.nudge)) attention.push({ tone: "warn",
+      text: p.id + " 被人等着，但 " + (p.silentMins == null ? "还没发过信" : p.silentMins + " 分钟没发信"), sub: p.waitsOnMe.map(w => w.owner + "：" + w.need).join("；") });
+  }
+  for (const w of waits) { const m = minutesSince(w.since, now); if (w.on !== human && m != null && m >= 2 * cfg.stale) attention.push({ tone: "warn", text: w.owner + " 等 " + w.on + " 已经 " + ago(m).replace("前", ""), sub: w.need }); }
+
+  for (const p of state.problems) attention.push({ tone: "warn", text: p, sub: "这个文件可能正在被改写。下次刷新还这样的话，运行 doctor 自检。" });
+
+  // letters whose first lines ask the user to decide, and that nobody has answered yet (a hint only)
+  const asks = [];
+  for (const l of letters) {
+    const text = l.body ? askInLetter(l.body) : null;
+    const answered = letters.some(x => l.to.includes(x.from) && (Date.parse(x.sent) || 0) > (Date.parse(l.sent) || 0));
+    if (text && !answered) asks.push({ letter: l, text });
+  }
+  Object.assign(state, { people: ids.map(i => people[i]), letters, waits, pool, forHuman, asks, attention,
+    counts: { decide: forHuman.length, unread: letters.reduce((n, l) => n + l.unreadBy.length, 0), waits: waits.length,
+              open: pool.filter(t => t.state === "open").length, attention: attention.length } });
+  return state;
+}
+
+// The convention is a line near the top of a letter such as "- **待用户拍板**：…". "无" means nothing to decide.
+function askInLetter(body) {
+  const head = body.split(/\n-{3,}\s*\n/)[0].split(/\r?\n/);
+  const out = []; let on = false;
+  for (const line of head) {
+    const m = line.match(/^\s*[-*]\s*\**(?:待用户拍板|需要用户决定|待人类拍板)[^：:]*[：:]\s*(.*)$/);
+    if (m) { on = true; if (m[1].trim()) out.push(m[1].trim()); continue; }
+    if (!on) continue;
+    if (/^\s{2,}\S/.test(line)) out.push(line.trim()); else if (line.trim()) on = false;
+  }
+  const text = out.join("\n").replace(/\*\*/g, "").trim();
+  return !text || /^(本封|本信)?(暂)?无/.test(text) ? null : text;
+}
+
+// ---------- draw ----------
+function render(state, now, sourceText) {
+  $("pick").hidden = true; $("board").hidden = false; $("controls").hidden = false;
+  $("source").textContent = sourceText + (state.mailboxId ? " · 信箱编号 " + state.mailboxId.slice(0, 8) + "…" : "");
+  const fill = (id, items, emptyText) => { const box = $(id); box.replaceChildren(...(items.length ? items : [el(box.tagName === "UL" ? "li" : "div", { class: "empty" }, emptyText)])); };
+  const c = state.counts;
+  fill("tiles", [
+    el("div", { class: "tile" + (c.decide ? " warn" : "") }, el("b", {}, c.decide), el("span", {}, "等用户拍板")),
+    el("div", { class: "tile" + (c.attention - c.decide > 0 ? " bad" : "") }, el("b", {}, Math.max(0, c.attention - c.decide)), el("span", {}, "其他需要注意")),
+    el("div", { class: "tile" }, el("b", {}, c.unread), el("span", {}, "封信还没读")),
+    el("div", { class: "tile" }, el("b", {}, c.waits), el("span", {}, "处在等人")),
+    el("div", { class: "tile" }, el("b", {}, c.open), el("span", {}, "件公共任务没人领")),
+  ], "");
+  $("sec-attention").hidden = !state.attention.length;
+  fill("attention", state.attention.map(a => el("li", {}, el("span", { class: "badge " + a.tone }, a.tone === "bad" ? "注意" : "提醒"), " ", a.text, el("div", { class: "sub" }, a.sub))), "");
+
+  fill("people", state.people.map(p => {
+    const f = p.focus || {}, lane = f.on || "";
+    const doing = lane === "main" ? f.main : lane === "backup" ? f.backup : lane.startsWith("pool:") ? "公共任务 " + lane.slice(5) : lane === "idle" ? "手上没活" : null;
+    const laneName = lane === "main" ? "主线" : lane === "backup" ? "备胎" : lane.startsWith("pool:") ? "公共池" : lane === "idle" ? "空闲" : lane;
+    const rows = [];
+    if (p.isHuman) rows.push(el("dt", {}, "等他拍板"), el("dd", {}, p.waitsOnMe.length ? p.waitsOnMe.length + " 件" : "没有"));
+    else {
+      rows.push(el("dt", {}, "现在在做"), el("dd", {}, doing ? [el("span", { class: "badge now" }, laneName), " ", doing] : el("span", { class: "empty" }, p.focus ? "没写" : "没登记")));
+      if (f.main && lane !== "main") rows.push(el("dt", {}, "主线"), el("dd", {}, f.main));
+      if (f.backup && lane !== "backup") rows.push(el("dt", {}, "备胎"), el("dd", {}, f.backup));
+      if (f.note) rows.push(el("dt", {}, "备注"), el("dd", {}, f.note));
+      rows.push(el("dt", {}, "上一封信"), el("dd", {}, p.lastLetter ? [p.lastLetter.id, " · ", ago(p.silentMins)] : "还没发过"));
+      rows.push(el("dt", {}, "没读的信"), el("dd", {}, p.unread.length ? [el("span", { class: "badge " + (p.oldestUnreadMins >= cfg.stale ? "bad" : "warn") }, p.unread.length + " 封"), " ", p.unread.map(l => l.id).join("、")] : "没有"));
+      if (p.waitsOnMe.length) rows.push(el("dt", {}, "被谁等着"), el("dd", {}, p.waitsOnMe.map(w => w.owner).join("、")));
+    }
+    return el("div", { class: "person" }, el("h3", {}, p.id, el("span", { class: "badge " + p.health.tone }, p.health.text)), el("dl", {}, rows));
+  }), "信箱里还没有参与方。");
+
+  $("human-note").textContent = state.human ? "用户的代号：" + state.human : "";
+  const decide = state.forHuman.map(w => el("li", {}, w.need, el("div", { class: "sub" }, w.owner + " 在等 · " + ago(minutesSince(w.since, now)) + " · 等待条 " + w.key)));
+  for (const a of state.asks.slice(0, 5)) decide.push(el("li", {}, el("span", { class: "badge" }, "信首提到"), " ", a.letter.id, "《" + a.letter.subject + "》",
+    el("div", { class: "sub", style: "white-space:pre-wrap" }, a.text), el("div", { class: "sub" }, "这封信还没人回，是否已拍板以后续来信为准。")));
+  fill("decisions", decide, state.human ? "现在没有要你拍板的事。" : state.humanMissing
+    ? "信箱里没有代号「" + cfg.human + "」。"
+    : "还没有给用户登记代号。登记后（join owner），各方用 wait --on owner 提出的选择题会列在这里。");
+
+  fill("waits", state.waits.map(w => el("li", {}, el("b", {}, w.owner), el("span", { class: "arrow" }, "等"), el("b", {}, w.on),
+    w.on === state.human ? el("span", { class: "badge warn" }, "用户") : null, el("div", {}, w.need), el("div", { class: "sub" }, ago(minutesSince(w.since, now)) + " · " + w.key))), "没有人被卡住。");
+
+  const tone = { open: "warn", claimed: "ok", done: "" }, word = { open: "没人领", claimed: "进行中", done: "已完成" };
+  fill("pool", state.pool.map(t => el("li", {}, el("span", { class: "badge " + tone[t.state] }, word[t.state]), " ", el("b", {}, t.key), " ", t.title,
+    el("div", { class: "sub" }, [t.state === "open" ? "由 " + t.by + " 放入 · " + ago(minutesSince(t.added, now)) : t.state === "claimed" ? t.claimedBy + " 领走 · " + ago(minutesSince(t.claimedAt, now))
+      : t.claimedBy + " 完成" + (t.result ? " · 产出：" + t.result : ""), t.detail && t.state !== "done" ? " · " + t.detail : ""]))), "公共池是空的。");
+
+  fill("letters", state.letters.slice(0, 30).map(l => {
+    const head = [el("b", {}, l.id), " ", l.subject, el("div", { class: "sub" }, [l.from, " → ", l.to.join("、"), l.reply ? " · 回 " + l.reply : "", " · ", clock(l.sent), " · ",
+      l.unreadBy.length ? el("span", { class: "badge warn" }, l.unreadBy.join("、") + " 未读") : el("span", { class: "badge ok" }, "都读了")])];
+    return el("li", {}, l.body ? el("details", {}, el("summary", {}, head), el("pre", {}, l.body)) : head);
+  }), "还没有信。");
+}
+
+// ---------- where the files come from ----------
+let files = null, sourceLabel = "", dirHandle = null, snapshotAt = null;
+function rebase(found) {
+  // Accept the mailbox folder itself or a folder above it: locate format/info.json and cut everything before it.
+  const marks = Object.keys(found).filter(p => /(^|\/)format\/info\.json$/.test(p) && /agent-mailroom/.test(found[p])).sort((a, b) => a.length - b.length);
+  if (!marks.length) return null;
+  const prefix = marks[0].slice(0, -"format/info.json".length), out = {};
+  for (const [p, text] of Object.entries(found)) if (p.startsWith(prefix)) out[p.slice(prefix.length)] = text;
+  return out;
+}
+const wanted = name => name === "letter.md" || name.endsWith(".json");
+async function walk(handle, base, found, budget) {
+  for await (const [name, child] of handle.entries()) {
+    if (name.startsWith(".") || --budget.left < 0) continue;
+    if (child.kind === "directory") { if (base.split("/").length < 9) await walk(child, base + name + "/", found, budget); }
+    else if (wanted(name)) { const f = await child.getFile(); if (f.size < 400000) found[base + name] = await f.text(); }
+  }
+}
+async function loadFromHandle() {
+  const found = {}; await walk(dirHandle, "", found, { left: 20000 });
+  return rebase(found);
+}
+async function loadFromInput(list) {
+  const found = {};
+  for (const f of list) { const p = f.webkitRelativePath.split("/").slice(1).join("/"); if (wanted(f.name) && f.size < 400000 && !/(^|\/)\./.test(p)) found[p] = await f.text(); }
+  return rebase(found);
+}
+function show() {
+  if (!files) return;
+  const now = Date.now();
+  const label = snapshotAt ? "数据生成于 " + clock(snapshotAt) + "（" + ago(minutesSince(snapshotAt, now)) + "）· 重新运行 make_board.py 可更新"
+    : sourceLabel + " · " + new Date(now).toLocaleTimeString("zh-CN") + " 读取";
+  render(buildState(files, cfg, now), now, label);
+}
+function fail(text) { $("pick-error").textContent = text; $("pick-error").hidden = false; }
+async function reload() {
+  try { if (dirHandle) { const got = await loadFromHandle(); if (got) files = got; } } catch (e) {}
+  show();
+}
+$("choose").onclick = async () => {
+  $("pick-error").hidden = true;
+  if (!window.showDirectoryPicker) { $("fallback").click(); return; }
+  try { dirHandle = await window.showDirectoryPicker({ mode: "read" }); } catch (e) { return; }
+  const got = await loadFromHandle();
+  if (!got) { dirHandle = null; return fail("这个文件夹里没找到信箱（缺少 format/info.json）。请选「信箱」文件夹本身或它的上一层。"); }
+  files = got; snapshotAt = null; sourceLabel = "直接读取「" + dirHandle.name + "」，每 20 秒刷新"; show();
+};
+$("fallback").onchange = async ev => {
+  const got = await loadFromInput(ev.target.files);
+  if (!got) return fail("这个文件夹里没找到信箱（缺少 format/info.json）。请选「信箱」文件夹本身或它的上一层。");
+  files = got; snapshotAt = null; sourceLabel = "读取了一次所选文件夹（这个浏览器不能自动刷新，要更新请重新选择）"; show();
+};
+$("refresh").onclick = () => { if (snapshotAt && !dirHandle) location.reload(); else reload(); };
+$("repick").onclick = () => { $("board").hidden = true; $("controls").hidden = true; $("pick").hidden = false; $("source").textContent = ""; };
+for (const [id, key, parse] of [["cfg-human", "human", v => v.trim()], ["cfg-stale", "stale", v => Math.max(1, parseInt(v, 10) || 30)], ["cfg-nudge", "nudge", v => Math.max(1, parseInt(v, 10) || 30)]]) {
+  $(id).value = cfg[key]; $(id).onchange = ev => { cfg[key] = parse(ev.target.value); saveCfg(); show(); };
+}
+setInterval(() => { if (dirHandle) reload(); else if (snapshotAt) show(); }, 20000);
+
+// A page written by make_board.py carries the data with it and shows at once.
+try {
+  const snap = JSON.parse($("snapshot").textContent);
+  if (snap && snap.files) {
+    files = snap.files; snapshotAt = snap.generated; show();
+    if (snap.refresh > 0) setTimeout(() => location.reload(), Math.max(5, snap.refresh) * 1000);  // make_board.py --watch
+  }
+} catch (e) { fail("页面里的数据读不出来，请重新运行 make_board.py。"); }
+</script>
+</body>
+</html>
