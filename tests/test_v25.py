@@ -40,7 +40,7 @@ class TestV25Economy(unittest.TestCase):
 
     def test_version_25_verbatim_text_and_one_shot_idempotent_retry(self):
         proc = subprocess.run([sys.executable, str(SCRIPT), "--version"], capture_output=True, text=True, encoding="utf-8")
-        self.assertRegex(proc.stdout + proc.stderr, r"agent-mailroom 2\.[5-9]")
+        self.assertEqual(proc.stdout.strip(), "agent-mailroom 3.1.0 (mailbox format 1)")
         self.run_cli("roadmap", "--me", "hub", "--track", "t1", "--track-title", "主线",
                      "--key", "m1", "--title", "步骤一", "--status", "active")
         # Both --body and --text rejected; neither rejected

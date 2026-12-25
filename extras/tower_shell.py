@@ -212,8 +212,9 @@ def make_hicon(level, size):
 class Tray:
     """托盘图标，自己一条线程、自己的消息循环。on_event 在托盘线程里被调，只该做「往队列里放一句话」这种事。"""
 
-    def __init__(self, on_event, is_open, is_muted=None):
+    def __init__(self, on_event, is_open, is_muted=None, is_pill_hidden=None):
         self.on_event, self.is_open, self.is_muted = on_event, is_open, is_muted
+        self.is_pill_hidden = is_pill_hidden
         self.hwnd = None
         self.ok = False
         self._ready = threading.Event()
@@ -276,6 +277,13 @@ class Tray:
         user32.AppendMenuW(m, 0, 1, "打开主板" if not opened else "把主板叫到前面")
         user32.AppendMenuW(m, 0 if opened else 1, 2, "关闭主板")      # 1 = MF_GRAYED
         user32.AppendMenuW(m, 0, 3, "立即刷新")
+        if self.is_pill_hidden:
+            hidden = False
+            try:
+                hidden = bool(self.is_pill_hidden())
+            except Exception:
+                pass
+            user32.AppendMenuW(m, 0, 6, "显示悬浮胶囊" if hidden else "隐藏悬浮胶囊")
         if self.is_muted:
             muted = False
             try:
@@ -283,6 +291,7 @@ class Tray:
             except Exception:
                 pass
             user32.AppendMenuW(m, 0, 4, "打开提示音" if muted else "提示音静音")
+        user32.AppendMenuW(m, 0, 5, "重启塔台")
         user32.AppendMenuW(m, 0x800, 0, None)                          # MF_SEPARATOR
         user32.AppendMenuW(m, 0, 9, "退出塔台")
         user32.SetMenuDefaultItem(m, 1, 0)
@@ -292,7 +301,7 @@ class Tray:
         cmd = user32.TrackPopupMenu(m, 0x100 | 0x80 | 0x2 | 0x20, pt.x, pt.y, 0, self.hwnd, None)
         user32.PostMessageW(self.hwnd, WM_NULL, 0, 0)
         user32.DestroyMenu(m)
-        name = {1: "open", 2: "close", 3: "refresh", 4: "mute", 9: "quit"}.get(cmd)
+        name = {1: "open", 2: "close", 3: "refresh", 4: "mute", 5: "restart", 6: "toggle_pill", 9: "quit"}.get(cmd)
         if name:
             self.on_event(name)
 
@@ -760,6 +769,10 @@ class Chime:
         for m in p.get("members") or []:
             if m.get("st") == "stuck":
                 out[root + "|stuck|" + str(m.get("who"))] = ["stuck"]
+        for t in (p.get("discuss") or {}).get("topics") or []:
+            st = t.get("state")
+            if st == "verdict" or (st in ("sealed", "open") and not (t.get("pending") or [])):
+                out[root + "|discuss|" + str(t.get("id")) + "|" + str(st) + "|" + str(t.get("round", 0))] = ["discuss"]
         return out
 
     def quiet_now(self, q):
@@ -775,6 +788,7 @@ class Chime:
         sp = (vm or {}).get("sound") or {}
         on = dict(self.DEFAULT_ON)
         on.update({k: bool(v) for k, v in (sp.get("on") or {}).items()})
+        on["discuss"] = bool((vm or {}).get("discuss_chime", True))
         if muted is None:
             muted = bool(sp.get("mute"))
         first = self.roots is None
@@ -819,6 +833,39 @@ def worst(vm):
 # 胶囊（画法照搬封版）+ 上面两样接在一起
 # ====================================================================
 _sealed_run_tk = base.run_tk
+
+
+def load_shell_ui_state(path):
+    """读取本机胶囊位置与显隐偏好（损坏时退回安全默认）。"""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raw = {}
+    except Exception:
+        raw = {}
+    dock = raw.get("dock", "top")
+    try:
+        xfrac = float(raw.get("xfrac", 0.5))
+    except (TypeError, ValueError):
+        xfrac = 0.5
+    return {
+        "dock": dock if dock in ("top", "bottom") else "top",
+        "xfrac": min(1.0, max(0.0, xfrac)),
+        "pill_hidden": bool(raw.get("pill_hidden", False)),
+    }
+
+
+def save_shell_ui_state(path, dock, xfrac, pill_hidden):
+    """持久化胶囊位置与隐藏偏好（只写本机状态目录）。"""
+    try:
+        path.write_text(json.dumps({
+            "dock": dock if dock in ("top", "bottom") else "top",
+            "xfrac": round(min(1.0, max(0.0, float(xfrac))), 4),
+            "pill_hidden": bool(pill_hidden),
+        }, ensure_ascii=False), encoding="utf-8")
+        return True
+    except OSError:
+        return False
 
 
 def run_tk(backend, panel_mode, refresh_sec, start_open=False):
@@ -873,12 +920,10 @@ def run_tk(backend, panel_mode, refresh_sec, start_open=False):
             pass
 
     st_file = base.state_dir() / "tower-ui-state.json"
-    try:
-        saved = json.loads(st_file.read_text(encoding="utf-8"))
-    except Exception:
-        saved = {}
-    app = {"vm": None, "sig": "", "dock": saved.get("dock", "top") if saved.get("dock") in ("top", "bottom") else "top",
-           "xfrac": float(saved.get("xfrac", 0.5)), "drag": None, "peek": None, "peek_job": None,
+    saved = load_shell_ui_state(st_file)
+    app = {"vm": None, "sig": "", "dock": saved["dock"],
+           "xfrac": saved["xfrac"], "pill_hidden": saved["pill_hidden"],
+           "drag": None, "peek": None, "peek_job": None,
            "rings": [], "w": S(60)}
     results = queue.Queue()
     wake = threading.Event()
@@ -970,7 +1015,7 @@ def run_tk(backend, panel_mode, refresh_sec, start_open=False):
             x += f_bold.measure(p["label"])
             if p["fig"]:
                 x += S(6)
-                col = {"need": C["need"], "stuck": C["stuck"]}.get(lvl, C["ink3"])
+                col = C["need"] if (lvl == "need" or "交齐" in str(p["fig"])) else C["stuck"] if lvl == "stuck" else C["ink3"]
                 cv.create_text(x, cy, text=p["fig"], font=f_txt, anchor="w", fill=col)
                 x += f_txt.measure(p["fig"])
         w = x + S(11)
@@ -980,7 +1025,8 @@ def run_tk(backend, panel_mode, refresh_sec, start_open=False):
         cv.create_arc(w - h, 0, w - 1, h - 1, start=270, extent=180, style="arc", outline=C["gold_t"])
         app["w"] = w
         cv.config(width=w)
-        place_pill()
+        if not app["pill_hidden"]:
+            place_pill()
 
     def animate():
         """运行中的那一圈光：3 秒一次。"""
@@ -1049,17 +1095,74 @@ def run_tk(backend, panel_mode, refresh_sec, start_open=False):
         hide_peek()
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
         w, h = min(S(base.PANEL_W), sw - S(24)), min(S(base.PANEL_H), sh - S(110))
-        x = int(max(S(12), min(sw - w - S(12), root.winfo_x() + app["w"] / 2 - w / 2)))
-        y = root.winfo_y() + S(28) + S(8) if app["dock"] == "top" else root.winfo_y() - h - S(8)
+        if app["pill_hidden"]:
+            x = int(max(S(12), (sw - w) / 2))
+            y = int(max(S(20), (sh - h) / 2))
+        else:
+            x = int(max(S(12), min(sw - w - S(12), root.winfo_x() + app["w"] / 2 - w / 2)))
+            y = root.winfo_y() + S(28) + S(8) if app["dock"] == "top" else root.winfo_y() - h - S(8)
         # Edge 的窗口尺寸和位置都按未缩放像素算
         board.show(int(w / scale), int(h / scale), int(x / scale), int(max(0, y) / scale))
 
+    def set_pill_visible(show):
+        """v3.0.3：隐藏/显示桌面悬浮小胶囊；隐藏时托盘图标、变灯、提示音、主板和扫描器全部照常工作。"""
+        app["pill_hidden"] = not bool(show)
+        save_shell_ui_state(st_file, app["dock"], app["xfrac"], app["pill_hidden"])
+        if app["pill_hidden"]:
+            hide_peek()
+            try:
+                root.withdraw()
+            except tk.TclError:
+                pass
+        else:
+            try:
+                root.deiconify()
+                toolwindow(root)
+                draw_pill()
+                root.attributes("-topmost", True)
+                root.lift()
+            except tk.TclError:
+                pass
+
+    def toggle_pill():
+        set_pill_visible(app["pill_hidden"])
+
     def quit_all():   # 退出一定要走完：前面哪一步出错都不能把塔台留成关不掉的样子
-        for step in (lambda: board.close(block=True), tray.stop):
+        for step in (lambda: getattr(backend, "_lan_stop_silent", lambda: None)(), lambda: board.close(block=True), tray.stop):
             try:
                 step()
             except Exception:
                 crash_note()
+        root.destroy()
+
+    def restart_all():   # v3.0.2：托盘/胶囊原地重启塔台（升级版本后一键生效）
+        was_open = False
+        try:
+            was_open = board.is_open()
+        except Exception:
+            pass
+        for step in (lambda: getattr(backend, "_lan_stop_silent", lambda: None)(), lambda: board.close(block=True), tray.stop):
+            try:
+                step()
+            except Exception:
+                crash_note()
+        if NT and getattr(already_running, "handle", None):
+            try:
+                kernel32.CloseHandle(already_running.handle)
+                already_running.handle = None
+            except Exception:
+                pass
+        try:
+            argv = [sys.executable] + list(sys.argv)
+            if was_open and "--open" not in argv:
+                argv.append("--open")
+            kw = {"env": dict(os.environ, TOWER_DETACHED="1"), "close_fds": True,
+                  "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+            if NT:
+                kw["creationflags"] = 0x08000000 | 0x00000200
+            subprocess.Popen(argv, **kw)
+        except Exception:
+            crash_note()
         root.destroy()
 
     # ---------- 提示音：新出现卡线 / 要当面授权的事时响一声；托盘右键、胶囊右键、主板顶栏都能静音 ----------
@@ -1080,11 +1183,11 @@ def run_tk(backend, panel_mode, refresh_sec, start_open=False):
 
     def on_tray(name):   # 在托盘线程里：只往队列放，真正的动作回到 Tk 线程做
         act = {"open": open_board, "close": board.close, "refresh": refresh_now, "mute": toggle_mute,
-               "quit": quit_all}.get(name)
+               "toggle_pill": toggle_pill, "restart": restart_all, "quit": quit_all}.get(name)
         if act:
             results.put((lambda _r, a=act: a(), None))
 
-    tray = Tray(on_tray, board.is_open, muted if hasattr(backend, "sound") else None)
+    tray = Tray(on_tray, board.is_open, muted if hasattr(backend, "sound") else None, lambda: app["pill_hidden"])
 
     # ---------- 数据到了 ----------
     def on_vm(vm):
@@ -1117,11 +1220,12 @@ def run_tk(backend, panel_mode, refresh_sec, start_open=False):
             pass
 
     def keep_on_top():
-        try:
-            root.attributes("-topmost", True)
-            root.lift()
-        except tk.TclError:
-            pass
+        if not app["pill_hidden"]:
+            try:
+                root.attributes("-topmost", True)
+                root.lift()
+            except tk.TclError:
+                pass
         root.after(3000, keep_on_top)
 
     # ---------- 胶囊的鼠标 ----------
@@ -1148,10 +1252,7 @@ def run_tk(backend, panel_mode, refresh_sec, start_open=False):
         app["dock"] = "top" if e.y_root < root.winfo_screenheight() / 2 else "bottom"
         app["xfrac"] = (root.winfo_x() + app["w"] / 2) / max(1, root.winfo_screenwidth())
         place_pill()
-        try:
-            st_file.write_text(json.dumps({"dock": app["dock"], "xfrac": app["xfrac"]}), encoding="utf-8")
-        except OSError:
-            pass
+        save_shell_ui_state(st_file, app["dock"], app["xfrac"], app["pill_hidden"])
 
     def on_menu(e):
         opened = board.is_open()
@@ -1159,8 +1260,10 @@ def run_tk(backend, panel_mode, refresh_sec, start_open=False):
         menu.add_command(label="把主板叫到前面" if opened else "打开主板", command=open_board)
         menu.add_command(label="关闭主板", command=board.close, state="normal" if opened else "disabled")
         menu.add_command(label="立即刷新", command=refresh_now)
+        menu.add_command(label="隐藏悬浮胶囊", command=toggle_pill)
         if hasattr(backend, "sound"):
             menu.add_command(label="打开提示音" if muted() else "提示音静音", command=toggle_mute)
+        menu.add_command(label="重启塔台", command=restart_all)
         menu.add_separator()
         menu.add_command(label="退出塔台", command=quit_all)
         menu.tk_popup(e.x_root, e.y_root)
@@ -1175,6 +1278,8 @@ def run_tk(backend, panel_mode, refresh_sec, start_open=False):
     root.update_idletasks()
     toolwindow(root)
     draw_pill()
+    if app["pill_hidden"]:
+        root.withdraw()
     tray.start()
     tray.set(*worst(None))
     threading.Thread(target=scanner, daemon=True).start()

@@ -1,10 +1,10 @@
 # 中枢上岗手册
 
-这份手册写给当「中枢」的那一端：负责开箱、定口径、排路线、核验放行的 AI 对话。成员不用通读，照置顶信和 [日常操作](references/operate.md) 做就行。
+这份手册写给当「中枢」的那一端：负责开箱、定口径、排路线、核验放行的 AI 对话。项目设了两位以上核心席位时（见第九节），每一位核心都要读。成员不用通读，照置顶信和 [日常操作](references/operate.md) 做就行。
 
 下面把 `scripts/mailroom.cmd --root "信箱路径"`（或 `python "脚本路径/scripts/mailroom.py" --root "信箱路径"`）简写成 `mailroom`。例子里中枢的代号是 `hub`，成员是 `a`、`b`，用户的代号是 `owner`。
 
-本手册里的命令都在一个临时信箱里实际跑过。标了「v2.6」的两条（`pause --of`、`rollcall`）是这一版新增的，旧内核没有。
+本手册里的命令都在一个临时信箱里实际跑过。标了「v2.6」的两条（`pause --of`、`rollcall`）是 v2.6 新增的；标了「v3.0」的（`project`、`showcase`、`discuss`）是这一版新增的。旧内核没有这些命令。
 
 ## 一页速览
 
@@ -17,6 +17,9 @@
 | 要用户拍板 | 分清四档，写清在哪里回 | `send --need-human … --priority … --via …` |
 | 口径变了 | 发一封重要信，必要时更新置顶 | `send --important`、`pin` |
 | 一批做完 | 自己休眠，也可以替没收尾的成员休眠 | `send --pause`、`pause --of`（v2.6） |
+| 定席位 | 记下谁是核心、各人的职责和编制 | `project --leads`、`project --set-role`（v3.0） |
+| 拿不准的事 | 开议题，请几位核心各自立论，用户定案 | `discuss`（v3.0） |
+| 出了成果 | 摆上成果橱窗 | `showcase add`（v3.0） |
 
 中枢只做四件事：定口径、跟路线、核验放行、最后发布。具体的活交给成员，中枢不抢着干。
 
@@ -116,17 +119,20 @@ mailroom roadmap --me hub --track snd --key s1 --title "合成三款音" --owner
 - `--from` 填的节点必须在父线上；
 - 还挂着子线的线删不掉，先删子线或把它改挂到别处。
 
-**成员交卷时顺手推进**，不用另跑一条命令：
+**成员交卷时顺手推进（Own Your Step）**，不用另跑一条命令：
+
+- **分工边界**：主线、子线和跨线依赖结构由核心席位或用户统筹，**每个成员名下节点的进度状态由干活的人自己顺手维护**（开工设 `active`，交付发信顺手带 `--step`）；
+- 系统会在 `inbox --text`（有信时）、`catchup` 和 `sync` 自动提示 `[我的路线]`；发 `--done` 交卷忘了带 `--step` 时，`send` 也会温和提醒一句。
 
 ```
 mailroom send --me a --to hub --subject "u1 交卷" --text "改完自测过。" --step u1=done --done "u1 人工接力防误报" --compact
 ```
 
-`--step` 可以写多个。节点代号写错、状态写错，这封信整封不发，会直接报错。`--done` 记的是可以核对的真实成果，会进成果账本。
+`--step` 可以写多个。节点代号写错、状态写错，这封信整封不发，会直接报错。`--done` 记的是可以核对的真实成果，会进成果账本（同时计入 `scorecard` 协作体检）。
 
-**常用的另外几条**：`mailroom roadmap --me hub` 看整棵树；`--remove u9` 删节点；`--remove-track snd` 删线；`--after ""` 清掉前置。
+**常用的另外几条**：`mailroom roadmap --me hub` 看整棵树；`--remove u9` 删节点（自动清理其它节点 `after` 里的残留引用）；`--remove-track snd` 删线（原节点自动回到未归线区）；`--clear-track` 把已有节点移回未归线区；`--order k1,k2` / `--track-order t1,t2` 调整顺序；`--after ""` 清掉前置。
 
-**要留意的一处**：`--after` 里写了不存在的节点，内核不会报错，会原样存下来。改完先后关系，看一眼树或塔台的路线页。
+**要留意的一处**：用户在塔台「路线 → 快编」里也能直接增删改线、拖拽/上下排序和可视化点选前置依赖；若路线长时间未更新（新增大量信件或新定案），塔台会给出「复制刷新路线指令」供用户一键发给核心席位核对。
 
 节点怎么切：一个节点是一件能核验的事，一两句话说得清做完没有。太大就拆，太碎就并。成员自己的小步骤不上树。
 
@@ -220,3 +226,54 @@ mailroom send --me hub --to a b owner --subject "口径改了" --text "代码目
 - 一件小事标成 `blocking`；
 - 成员都休眠了，中枢还开着干等；
 - 在信里写某台机器上的绝对路径。各端的盘符和路径不一样，一律写相对项目的路径。
+
+## 九、席位、议事厅和成果橱窗（v3.0）
+
+### 席位：中枢可以不止一位
+
+项目档案里记着「核心席位」。0 位是个人项目，1 位就是前面说的中枢，2 位是双核制衡（比如设计核心和研发核心互相终审），再多是联席。每位成员还可以记一句职责和编制。
+
+```
+mailroom project --me hub --mode team --goal "一句话目标"
+mailroom project --me hub --leads "design,dev"
+mailroom project --me hub --set-role design --role "设计核心 · 体验终审" --squad "带队×3"
+mailroom project --me hub --set-role advisor --role "外部视角 · 独立探索"
+```
+
+- `--leads ""` 清空核心席位。旧信箱没写这一项时，按原来的中枢算一位。
+- 用户和所有核心席位都有管理权：开议题、推进、定案、替成员休眠。
+- **两位核心怎么不打架**：各管一摊，互相终审对方那一摊；派活和向用户提问仍然由一位出面（按领域分，或者轮值），不要两个窗口同时问用户同一件事。用户在塔台发「给核心组」的信两位都会收到，先在信里对齐，再由一位回。
+- 外部顾问不进核心：只在被请进议题时发言，平时不派活、不拍板。
+
+### 议事厅：拿不准的事，各自想清楚再放到一起比
+
+节奏在用户手里。每一轮都要用户（或主席、核心席位）推进才开始，内核不会自己翻轮，开题设 0–5 轮互评，未定案前可按需用 `--extend` 临时追加轮次（最高 10 轮）。
+
+```
+mailroom discuss open --me hub --title "首屏用大图还是一句话" --body 题面.md --members design dev --mode council --max-rounds 2 --style plain --refs d-001
+mailroom discuss read --me design --topic d-001
+mailroom discuss post --me design --topic d-001 --stance "用大图" --evidence "同类站点七成用图" --body 立论.md
+mailroom discuss post --me design --topic d-001 --append --reply-to "补答弱网加载" --stance "补充：弱网回退纯文字" --body 补充.md
+mailroom discuss advance --me hub --topic d-001
+mailroom discuss advance --me hub --topic d-001 --note "新约束：图不超过 200KB" --note-only
+mailroom discuss advance --me hub --topic d-001 --extend
+mailroom discuss verdict --me hub --topic d-001 --summary "大图加一句话" --minority "图挂了版面会空" --to-showcase --step u2
+```
+
+- 三种开法：`council` 议会盲审（各自盲写，开封后匿名互评）、`debate` 正反辩论（各选一方论到底）、`roundtable` 轻量圆桌（默认不盲写）。可选文风预设 `--style free|story|plain` 和前置决议 `--refs d-001,d-002`。
+- 盲写的第 0 轮：交齐了自动开封，但不翻轮；`advance --reveal` 可以提前开封。开封前 `read` 只给自己的稿，且禁用 `--append`。开封后别人的发言显示成「方案 A / 方案 B」，定案后才显示真名。
+- `advance` 不带参数：没开封先开封；没到最大轮数就进下一轮；到了就进入裁决。`--to-verdict` 直接进入裁决；`--extend` 临时扩充一轮上限（最高 10 轮，支持从裁决态回开新一轮）。插话上限 2000 字，超限拒绝不截断。
+- `verdict` 定了不能改（决议与少数派意见上限各 1200 字）。`--to-showcase` 把决议摆上成果橱窗，`--step` 关联路线上的一步。少数派意见写进 `--minority`，不要丢。
+- **给成员的纪律**（写进置顶信）：交完就停，不查信空转；盲写期不看、不问、不猜别人的稿，也不要在标题/正文自报代号或职称；互评至少点名一条站不住的地方并给依据；`--changed` 和 `--held` 如实填；开封后被点名补充时用 `--append` 写短跟帖，不覆写原主稿。
+- 盲写锁管的是命令和视图。信箱是共享文件夹，谁硬要去翻原始文件，内核拦不住，所以纪律要写明。
+- 用户在塔台的「议事厅」页上发起议题、安全渲染 Markdown 长文、折叠旧轮/放大精读、点名补充、临时追加一轮、一键复制给外脑解读、查看「决议宪章」总览与纯本地导出 `.md`。
+
+### 成果橱窗：只摆成品
+
+```
+mailroom showcase add --me hub --title "主板设计稿" --kind doc --target docs/board.md --note "成员多、项目多两种摆法" --step u1 --pin
+mailroom showcase update --me hub --id sc-001 --note "第二版"
+mailroom showcase remove --me hub --id sc-001
+```
+
+`--kind` 是 `doc`、`web`、`release`、`decision`、`note` 之一；`--target` 写共享目录里的相对路径或者网址，不写某台机器上的绝对路径。用户在塔台的展台上一眼看到橱窗、总进度和项目大事记。

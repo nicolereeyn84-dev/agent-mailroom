@@ -1,6 +1,6 @@
 /* 塔台调试盘（fable，2026-12-05）。
    只有用 tower-v24-debug.bat 启动（参数 --debug）时，后端才会把这个文件塞进页面。
-   作用：用假数据顶替 state / team / letter 三个读接口，并把「已处理」「发信」「待办」改成只改假数据，
+   作用：用假数据顶替 state / team / letter 等读接口（v3.0 起还有席位和议事厅），并把「已处理」「发信」「待办」改成只改假数据，
    这样可以随手调出各种成员状态、任务表、成员数、项目数来看界面。
    调试启动时后端强制只读，真信箱一个字都不会写；切到「真实」看到的也是只读的真数据。 */
 (function(){
@@ -22,9 +22,79 @@ const PROJ=['官网改版','周报流水线','设计规范','备份演练','文�
 const ALIAS={antigravity:'反重力',fable:'小织',codex:'考官',iris:'鸢尾',nova:'新星'};
 const hash=(s,k)=>{let h=2166136261^k;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}h^=h>>>13;h=Math.imul(h,0x5bd1e995);return ((h^(h>>>15))>>>0)/4294967296;};
 const fmt=d=>String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
-const D={on:true,np:1,P:{label:'调试项目',ms:[],tasks:[],todos:[],letters:[]},others:{},gtodos:[],quota:'mix',seq:1,fold:false,route:'big',rtBlock:false,rtLinks:true,rtSubs:true,rtDelta:false,seen:null};
+const D={on:true,np:1,P:{label:'调试项目',ms:[],tasks:[],todos:[],letters:[]},others:{},gtodos:[],quota:'mix',seq:1,fold:false,route:'big',rtBlock:false,rtLinks:true,rtSubs:true,rtDelta:false,seen:null,nLead:2,hall:'demo'};
 
 /* ---------- 假数据 ---------- */
+/* v3.0 展示台的假数据 */
+const GOALS=['把官网改成一屏能看懂的样子','每周一早上自动出周报','一套能直接照着做的设计规范','每季度演练一次整盘恢复','文档站能搜、能跳、不过期','','值守交接不靠口头'];
+const SC0=[['doc','主板第三版设计稿','docs/board-v3.md','成员多、项目多两种摆法',true],['web','线上演示页','https://example.com/demo','每晚自动更新',false],
+  ['release','1.0 发布包','releases/tower-1.0.zip','含安装说明',false],['decision','圆角定为 18','','主机实跑后拍板',false],['note','下一轮想做的事','notes/next.md','',false]];
+const mkSc=n=>SC0.slice(0,n).map((q,k)=>({id:'sc-00'+(k+1),kind:q[0],title:q[1],target:q[2],note:q[3],pinned:q[4],step:'',by:k%2?'owner':NAMES[k%3],t:fmt(new Date(Date.now()-(k*26+3)*3600000))}));
+const metaOf=P=>P.meta||(P.meta={mode:P.ms.length<=1?'solo':P.ms.length===2?'duo':'team',goal:'',archived:false});
+function standVM(P){
+  const m=metaOf(P),rt=routeVM(P).milestones,g={done:0,active:0,blocked:0,todo:0};rt.forEach(x=>{g[x.status]=(g[x.status]||0)+1;});g.total=rt.length;g.pct=g.total?Math.round(100*g.done/g.total):0;
+  const sc=(P.sc||(P.sc=P===D.P?mkSc(4):[])).slice().sort((a,b)=>(b.pinned?1:0)-(a.pinned?1:0)),at=h=>new Date(Date.now()-h*3600000),ev=[];
+  rt.filter(x=>x.status==='done').slice(-6).forEach((x,k)=>ev.push([at(5+k*19),{id:'milestone_done:'+x.key,kind:'milestone_done',title:x.title,detail:x.note||'',actor:x.owner||'',ref:x.key,step:x.key}]));
+  sc.forEach((x,k)=>ev.push([at(3+k*26),{id:'showcase:'+x.id,kind:'showcase',title:x.title,detail:x.note,actor:x.by,ref:x.id,step:''}]));
+  P.letters.slice(2,5).forEach((l,k)=>ev.push([at(9+k*31),{id:'important_letter:'+l.id,kind:k===2?'verdict':'important_letter',title:l.sub,detail:'',actor:l.from,ref:l.id,step:''}]));
+  P.letters.filter(l=>l.arts&&l.arts.length&&!l.mine).slice(0,3).forEach((l,k)=>ev.push([at(14+k*22),{id:'outcome:'+l.id,kind:'outcome',title:'交付：'+l.sub,detail:l.sub,actor:l.from,ref:l.id,step:''}]));
+  ev.sort((a,b)=>b[0]-a[0]);
+  return {meta:{mode:m.mode,goal:m.goal,archived:!!m.archived,kernel:true,joined:true,peers:P.ms.length},progress:g,showcase:sc.map(x=>Object.assign({open:/^https?:/i.test(x.target)?'url':x.target?'path':''},x)),showcase_ok:true,
+    chronicle:ev.map(q=>Object.assign({ts:q[0].toISOString(),t:fmt(q[0])},q[1])),pushed:{t:fmt(at(.6)),ago:'37m前',min:37},root:'#'+P.label};
+}
+const promptOf=(P,who,hub,leads)=>'启动「'+P.label+'」协作，用 agent-mailroom（项目信件室）技能。\n- 信箱目录：（调试盘里没有真信箱）\n- 你的代号：'+who+
+  (leads&&leads.length>1?(leads.includes(who)?'；你是核心席位之一（另一位核心：'+leads.filter(w=>w!==who).join('、')+'）':'；这次的核心席位是 '+leads.join('、')):hub&&hub!==who?'；这次的中枢是 '+hub:hub?'；你是这次的中枢':'')+'\n\n请按「开局报到门禁」做：\n1. 用 alias 给自己起一个简短的中文昵称；\n2. 跑 inbox --me '+who+' --ack --text，读回置顶信和所有未读信；\n3. 先发一封简短的报到信，确认分工；\n4. 没有疑问就直接开做。';
+/* v3.0 Batch 2：席位和议事厅的假数据。席位：前 nLead 位是核心，前三位带职责；议事厅：四个议题，四种阶段各一个 */
+const ROLE0=[['设计核心 · 体验终审','带队×3'],['研发核心 · 架构终审',''],['外部视角 · 独立探索','']];
+const leadsOf=P=>{const ws=P.ms.map(m=>m.who);return P.leadSet?P.leadSet.filter(w=>ws.includes(w)):ws.length>1?ws.slice(0,P===D.P?D.nLead:1):[];};
+const rolesOf=P=>{if(!P.roles){P.roles={};if(P===D.P)P.ms.slice(0,3).forEach((m,k)=>{P.roles[m.who]={role:ROLE0[k][0],squad:ROLE0[k][1]};});}return P.roles;};
+function mkTopics(P){
+  const w=P.ms.map(m=>m.who);if(w.length<2)return [];
+  const two=w.slice(0,2),three=w.slice(0,Math.min(3,w.length)),ago=h=>fmt(new Date(Date.now()-h*3600000));
+  const E=(round,member,stance,changed,critique,evidence,body,h)=>({round,member,stance,changed,critique,evidence,body,t:ago(h)});
+  const LONG='一、现状\n成员一多，主板上的卡就挤，最想看的两三位反而要找。\n\n二、方案\n1. 核心席位排在最前，其余默认收窄；\n2. 编制只在展开时显示；\n3. 议事厅默认只请核心席位。\n\n三、代价\n要多存一个字段，旧信箱没有这个字段时按「没有核心」处理。\n\n四、没想清楚的\n核心席位换人时，进行中的议题要不要跟着换。';
+  const third=(r,st,ch,cr,ev,h)=>three[2]?[E(r,three[2],st,ch,cr,ev,'',h)]:[];
+  return [
+    {id:'d-004',title:'成员卡要不要显示编制',mode:'council',state:'sealed',round:0,max:2,blind:true,members:two,by:'owner',
+      prompt:'成员卡上现在有昵称、标签、状态。要不要再加「编制」（比如 带队×3）？\n硬约束：卡片高度不能变；窄卡也要放得下。',
+      entries:[E(0,two[0],'加，但只在展开时显示',false,'','窄卡实测只剩 96 像素宽',LONG,.5)],notes:[],verdict_full:null,created:ago(1.2),t:ago(.5)},
+    {id:'d-003',title:'议事厅放主标签页，还是收进任务表',mode:'council',state:'open',round:1,max:2,blind:true,members:three,by:'owner',
+      prompt:'议事厅是给用户看的「几位核心各自怎么想」。入口放哪：\nA. 顶栏单独一个标签页；\nB. 收进任务表，当成一种任务。\n硬约束：不许遮住发信框；窄窗也要能并排看两家。',
+      entries:[E(0,three[0],'单独一个标签页',false,'','并排对比至少要两栏，每栏 248 像素，任务表右栏放不下',LONG,30),
+        E(0,three[1],'收进任务表，少一个入口',false,'','顶栏已经有五个标签，窄窗下第六个会挤',"顶栏实测：966 像素宽时五个标签占 470 像素，还剩得下一个。\n但入口越多越难找，任务表里本来就有「等你拍板」。",29)]
+        .concat(third(0,'先放标签页，用得少再收',false,'','没有数据，这一条是猜测',28))
+        .concat([E(1,three[0],'维持：单独一个标签页',false,'方案 B 说顶栏会挤，但它自己量出来还剩得下一个','方案 B 的实测数字','',5),
+          E(1,three[1],'改为：单独一个标签页，但没有议题时不亮',true,'方案 A 没说没有议题时这个标签页是什么样','并排两栏的宽度算下来确实放不进任务表右栏',"被说服的是「两栏放不下」这一条。\n保留意见：没有议题的项目，这个标签页是空的，要有一句话说明它是干什么的。",4)]),
+      notes:[{round:0,by:'owner',note:'新约束：150% 缩放的窄窗（966 像素）下也要能并排看两家',t:ago(12)}],verdict_full:null,created:ago(31),t:ago(4)},
+    {id:'d-002',title:'发布前要不要再跑一轮主机实测',mode:'debate',state:'verdict',round:1,max:1,blind:true,members:two,by:'owner',
+      prompt:'正方：再跑一轮；反方：不跑，直接发。各选一方论到底。',
+      entries:[E(0,two[0],'要跑：虚拟机和主机的快慢差得多',false,'','上一版在主机上开关点了要等一拍，虚拟机上看不出来','',50),
+        E(0,two[1],'不跑：改动只在文档和文案',false,'','这一版的差异清单里没有界面代码','',49),
+        E(1,two[0],'维持：要跑',false,'对方说只改了文档，但差异清单里有一处样式','差异清单第 3 条','',26),
+        E(1,two[1],'改为：只跑受影响的那一页',true,'','对方指出的那处样式确实在清单里','',25)],
+      notes:[],verdict_full:null,created:ago(52),t:ago(25)},
+    {id:'d-001',title:'圆角用 18 还是 12',mode:'roundtable',state:'closed',round:0,max:0,blind:false,members:two,by:'owner',prompt:'成员卡的圆角，18 还是 12？',
+      entries:[E(0,two[0],'18：卡片大，圆角小了显得硬',false,'','同屏对比图','',100),E(0,two[1],'12：和按钮的圆角对得上',false,'','按钮现在是 10 到 12','',99)],
+      notes:[],verdict_full:{summary:'圆角定为 18。按钮保持 12，不跟着改。',minority:'卡片和按钮的圆角不成比例，以后要是加小卡片，得再看一次。',by:'owner',t:ago(96)},created:ago(101),t:ago(96)}];
+}
+const topicsOf=P=>P.topics||(P.topics=P===D.P&&D.hall==='demo'?mkTopics(P):[]);
+const cmdOf=(t,w)=>'【议事厅 '+t.id+' · '+(t.state==='closed'?'已定案':t.state==='verdict'?'等用户裁决':'第 '+t.round+' 轮')+'】'+t.title+'\n- 信箱目录：（调试盘里没有真信箱）\n- 你的代号：'+w+'\n'+
+  (t.state==='closed'?'这个议题用户已经定案。请读回决议并照此执行：\n   mailroom discuss read --me '+w+' --topic '+t.id:t.state==='verdict'?'各轮已经收齐，现在等用户定案。你不用再提交。':
+   '1. 读题：\n   mailroom discuss read --me '+w+' --topic '+t.id+'\n2. 提交：\n   mailroom discuss post --me '+w+' --topic '+t.id+' --stance "一句话核心立场" --evidence "依据" --body <正文文件>\n交完就停，等用户推进。');
+function topicVM(t,full){
+  const live=t.state==='sealed'||t.state==='open',done=live?t.members.filter(w=>t.entries.some(e=>e.round===t.round&&e.member===w)):[];
+  const o={id:t.id,title:t.title,mode:t.mode,state:t.state,round:t.round,max:t.max,blind:t.blind,revealed:t.state!=='sealed',members:t.members.slice(),submitted:done,pending:live?t.members.filter(w=>!done.includes(w)):[],
+    chair:'owner',by:t.by,t:t.t,n:t.entries.length,verdict:t.verdict_full?t.verdict_full.summary.slice(0,120):''};
+  if(!full)return o;
+  const anon={};t.members.forEach((w,k)=>{anon[w]='方案 '+'ABCDEFGH'[(k+1)%t.members.length];});
+  return Object.assign(o,{prompt:t.prompt,anon,entries:t.state==='sealed'?[]:t.entries.map(e=>Object.assign({id:''},e)),notes:t.notes.slice(),verdict_full:t.verdict_full,created:t.created,
+    cmds:Object.fromEntries(t.members.map(w=>[w,cmdOf(t,w)]))});
+}
+/* 「交一份稿」：每个还在收稿的议题里，下一位没交的成员交上一份。盲写的第 0 轮交齐了就自动开封，但不翻轮 */
+function hallPost(P){topicsOf(P).forEach(t=>{if(t.state!=='sealed'&&t.state!=='open')return;
+  const w=t.members.find(x=>!t.entries.some(e=>e.round===t.round&&e.member===x));if(!w)return;const ch=t.round>0&&hash(w,t.round+20)<.5;
+  t.entries.push({round:t.round,member:w,stance:(t.round?(ch?'改为：':'维持：'):'')+'调试盘替 '+w+' 交的第 '+t.round+' 轮立场',changed:ch,critique:t.round?'方案 A 的第二条没有给依据':'',evidence:'调试盘的假依据',body:'',t:fmt(new Date())});t.t=fmt(new Date());
+  if(t.state==='sealed'&&t.members.every(x=>t.entries.some(e=>e.round===0&&e.member===x)))t.state='open';});}
 const hasB=(P,w)=>P.tasks.some(t=>t.tier==='blocking'&&t.from===w);
 const dst=(P,m)=>m.st==='paused'||m.st==='stuck'?m.st:hasB(P,m.who)?'waiting':m.st;
 const unreadOf=(P,m)=>{const s=dst(P,m),r=hash(m.who,3);return s==='paused'?Math.round(r*40):s==='stuck'?3+Math.round(r*6):0;};
@@ -60,12 +130,13 @@ function setTier(tier,n){
 }
 function setSt(m,st){const P=D.P;P.tasks=P.tasks.filter(t=>!(t.tier==='blocking'&&t.from===m.who));if(st==='waiting'){m.st='working';mkTask(P,'blocking',m.who);}else m.st=st;}
 function setTodos(n){n=Math.max(0,Math.min(12,n));const L=D.P.todos;while(L.length>n)L.pop();while(L.length<n){const i=L.length;L.push({id:'d'+D.seq++,text:TODO[i%TODO.length],done:false});}}
-function reset(n){D.P.ms=[];D.P.tasks=[];D.P.todos=[];D.gtodos=[];setN(n);}
+function reset(n){D.P.ms=[];D.P.tasks=[];D.P.todos=[];D.gtodos=[];D.P.topics=null;D.P.leadSet=null;setN(n);}
 function other(i){   // 第 i 个旁的项目：样子固定，只为看「项目多了」时顶栏和切换面板
   if(D.others[i])return D.others[i];
   const kind=['need','run','dormant','stuck','run','dormant','run','need','dormant','run','dormant'][(i-1)%11],n=2+((i*3)%5),ms=[];
   for(let k=0;k<n;k++)ms.push({who:NAMES[(i*5+k*3)%NAMES.length],st:kind==='dormant'?(k%2?'paused':'idle'):kind==='stuck'&&k===0?'stuck':['working','standby','idle'][k%3]});
   const P={label:PROJ[(i-1)%PROJ.length]+(i>PROJ.length?' '+(Math.floor((i-1)/PROJ.length)+1):''),ms,tasks:[],todos:[],letters:[]};
+  P.meta={mode:n<=1?'solo':n===2?'duo':'team',goal:GOALS[(i-1)%GOALS.length],archived:false};P.sc=mkSc(i%4);
   if(kind==='need'){mkTask(P,'blocking',ms[0].who);if(i%2)mkTask(P,'blocking',ms[1].who);}
   mkLetters(P);return D.others[i]=P;
 }
@@ -83,17 +154,20 @@ function memVM(P,m,i){
 }
 function projVM(P){
   const mv=P.ms.map((m,i)=>memVM(P,m,i)),order=['blocking','timed','normal','low'],cd=P.cards||{m:{},order:[]},nicks={};
-  mv.forEach(m=>{const x=cd.m[m.who]||{};Object.assign(m,{nick:x.nick||'',tag:x.tag||'',skin:x.skin||'plain',glyph:x.glyph||'',narrow:!!x.narrow});if(x.nick)nicks[m.who]=x.nick;});
+  const leads=leadsOf(P),roles=rolesOf(P);
+  mv.forEach(m=>{const x=cd.m[m.who]||{},r=roles[m.who]||{};Object.assign(m,{nick:x.nick||'',tag:x.tag||'',skin:x.skin||'plain',glyph:x.glyph||'',narrow:!!x.narrow,lead:leads.includes(m.who),role:r.role||'',squad:r.squad||''});if(x.nick)nicks[m.who]=x.nick;});
   if(cd.order.length){const pos={};cd.order.forEach((w,i)=>pos[w]=i);mv.sort((a,b)=>(pos[a.who]==null?999:pos[a.who])-(pos[b.who]==null?999:pos[b.who]));}
   const tasks=P.tasks.map(t=>Object.assign({},t,{waited:t.age_min<60?'等了 '+t.age_min+' 分钟':'等了 '+Math.round(t.age_min/60)+' 小时'})).sort((a,b)=>order.indexOf(a.tier)-order.indexOf(b.tier));
   const nb=tasks.filter(t=>t.tier==='blocking').length,sts=mv.map(m=>m.st),stuck=P.ms.find(m=>dst(P,m)==='stuck');
   const lvl=nb?'need':stuck?'stuck':sts.some(s=>s==='working'||s==='standby')?'run':'dormant',working=sts.filter(s=>s==='working').length;
-  return {label:P.label,level:lvl==='dormant'?'quiet':lvl,level24:lvl,fig:lvl==='need'?'等你':lvl==='stuck'?stuck.who+' 积压 '+unreadOf(P,stuck)+' 封':'',act:working+'/'+mv.length,count:nb,queue:[],
+  const sv=standVM(P);Object.assign(sv.meta,{leads,leads_ok:true,roles});
+  return {hub_set:leads.length===1?leads[0]:'',discuss:{ok:true,topics:topicsOf(P).map(t=>topicVM(t,false))},label:P.label,level:lvl==='dormant'?'quiet':lvl,level24:lvl,fig:lvl==='need'?'等你':lvl==='stuck'?stuck.who+' 积压 '+unreadOf(P,stuck)+' 封':'',act:working+'/'+mv.length,count:nb,queue:[],
     members:mv,timeline:P.letters.slice(0,20),pin:P.letters.length>5?{id:P.letters[5].id,subject:P.letters[5].sub}:null,hint:'',status:'',total:P.letters.length,
     hub:P.ms[0]?P.ms[0].who:'',peers:P.ms.map(m=>m.who),human_known:true,error:'',tasks,working,todos:P.todos,
-    aliases:Object.assign(Object.fromEntries(P.ms.filter(m=>ALIAS[m.who]).map(m=>[m.who,ALIAS[m.who]])),nicks),imp_seen:(P.imp||[]).slice()};
+    aliases:Object.assign(Object.fromEntries(P.ms.filter(m=>ALIAS[m.who]).map(m=>[m.who,ALIAS[m.who]])),nicks),imp_seen:(P.imp||[]).slice(),...sv};
 }
 function vm(){const ps=[projVM(D.P)];for(let i=1;i<D.np;i++)ps.push(projVM(other(i)));
+  if(D.arc&&D.np>1)ps[D.np-1].meta.archived=true;   // 「归档一个」：把最后一个旁的项目放进归档展柜看看样子
   return {human:'owner',read_only:false,now:new Date().toTimeString().slice(0,8),tz:'',projects:ps,todos_global:D.gtodos,debug:true,sound:Object.assign({mute:false,level:'soft',tone:'rise',on:{blocking:true,gate:true,timed:false,important:false,stuck:false},quiet:{from:'',to:''},file:false},D.sound||{}),me:{name:D.me||''}};}
 function teamVM(P){
   const members={};
@@ -153,9 +227,10 @@ function manyRoute(nT){
 }
 function routeVM(P){
   const kind=P===D.P?D.route:'small';
-  if(!P.ms.length||kind==='none')return {has:false,summary:'',updated:'',by:'',tracks:[],milestones:[],outcomes:[]};
+  if(!P.ms.length||kind==='none'){const e=P===D.P&&D.rtx;return e&&(e.add.length||e.tracks.length)?{has:true,summary:e.summary||'',updated:fmt(new Date()),by:'owner',tracks:e.tracks.slice(),milestones:e.add.map(x=>Object.assign({},x,e.set[x.key]||{})),outcomes:[]}:{has:false,summary:'',updated:'',by:'',tracks:[],milestones:[],outcomes:[]};}
   const r=kind==='big'?bigRoute():kind==='many12'?manyRoute(12):kind==='many24'?manyRoute(24):smallRoute(P);
   if(D.rtBlock&&P===D.P){const b=r.milestones.find(x=>x.status==='active');if(b)b.status='blocked';}
+  if(P===D.P&&D.rtx){const e=D.rtx;r.tracks=r.tracks.concat(e.tracks);r.milestones=r.milestones.concat(e.add).map(x=>e.set[x.key]?Object.assign({},x,e.set[x.key]):x);if(e.summary!=null)r.summary=e.summary;r.has=true;}
   return r;
 }
 function smallRoute(P){   // 两个做完、一个进行中（带到点时间）、两个没开始
@@ -182,8 +257,8 @@ window.towerMock=function(name,body){
     return {ok:true,text:'【调试盘的假信，不在真信箱里】\n\n'+(l?l.sub:q.get('id'))+'\n\n这里是正文。电报体，四百五十字以内。\n1. 第一条。\n2. 第二条。\n3. 第三条。'};}
   if(path==='resolve'){P.tasks=P.tasks.filter(t=>!(t.key===body.key&&t.from===body.from));panel();return {ok:true,msg:'模拟：已处理（没有动真信箱）'};}
   if(path==='send'){
-    const hub=P.ms[0].who,to=body.to==='all'?P.ms.map(m=>m.who).join('、'):body.to==='one'?body.who+(body.cc_hub&&body.who!==hub?'、'+hub:''):hub;
-    P.letters.unshift({id:'owner-'+(900+D.seq++),t:fmt(new Date()),from:'owner',to,sub:(body.to==='one'?'用户留言：':body.to==='all'&&body.urgent===false?'用户给全员的消息：':'突发指令：')+String(body.text).slice(0,30),arts:[],need:false,gate:'',to_me:false,mine:true});
+    const core=leadsOf(P),hub=core.length?core.join('、'):P.ms[0].who,to=body.to==='all'?P.ms.map(m=>m.who).join('、'):body.to==='one'?[body.who].concat(body.cc_hub?(core.length?core:[hub]).filter(w=>w!==body.who):[]).join('、'):hub;
+    P.letters.unshift({id:'owner-'+(900+D.seq++),t:fmt(new Date()),from:'owner',to,sub:(body.to==='one'?'用户留言：':body.to==='all'&&body.urgent===false?'用户给全员的消息：':body.to==='leads'&&body.urgent===false?'用户给核心组的消息：':'突发指令：')+String(body.text).slice(0,30),arts:[],need:false,gate:'',to_me:false,mine:true});
     return {ok:true,msg:'模拟：已发给 '+to+'（没有真的发信）'};}
   if(path==='seen'){if(body.op==='set'){D.seen={at:fmt(new Date()),ms:body.ms};return {ok:true};}return {ok:true,at:D.seen?D.seen.at:'',ms:D.seen?D.seen.ms:null};}
   if(path==='open')return {ok:true,msg:'模拟：打开 '+body.name+'（调试盘里没有真文件）'};
@@ -224,6 +299,62 @@ window.towerMock=function(name,body){
   if(path==='me'){D.me=String(body.name||'').trim().slice(0,16);return {ok:true,name:D.me,msg:'模拟：以后叫你「'+(D.me||'用户')+'」（没有写进真信箱）'};}
   if(path==='pause'){const m=P.ms.find(x=>x.who===body.who);if(!m)return {ok:false,msg:'信箱里没有这个成员'};
     P.tasks=P.tasks.filter(t=>!(t.tier==='blocking'&&t.from===m.who));m.st='paused';panel();return {ok:true,msg:'模拟：已让 '+m.who+' 休眠（没有动真信箱）'};}
+  // v3.0 展示台：只改这里的假数据
+  if(path==='project'){const m=metaOf(P);
+    if(body.op==='goal'){m.goal=String(body.goal||'').slice(0,160);return {ok:true,msg:'模拟：「'+P.label+'」目标记下了'};}
+    if(body.op==='mode'){m.mode=body.mode;panel();return {ok:true,msg:'模拟：「'+P.label+'」规模改好了'};}
+    if(body.op==='archive'||body.op==='unarchive'){if(P!==D.P&&D.arc&&body.op==='unarchive')D.arc=false;m.archived=body.op==='archive';panel();return {ok:true,msg:'模拟：「'+P.label+'」'+(m.archived?'已收进归档展柜':'已还原，回到展厅')};}
+    return {ok:false,msg:'bad op'};}
+  if(path==='showcase'){const L=P.sc||(P.sc=[]),x=L.find(q=>q.id===body.id);
+    if(body.op==='add'){const id='sc-'+String(100+D.seq++);L.unshift({id,kind:body.kind||'note',title:String(body.title||'').slice(0,60),target:body.target||'',note:body.note||'',step:body.step||'',pinned:false,by:'owner',t:fmt(new Date())});panel();return {ok:true,id,msg:'模拟：已摆上橱窗'};}
+    if(!x)return {ok:false,msg:'橱窗里没有这一件'};
+    if(body.op==='remove'){L.splice(L.indexOf(x),1);panel();return {ok:true,msg:'模拟：已从橱窗移除'};}
+    if(body.op==='pin'||body.op==='unpin'){x.pinned=body.op==='pin';return {ok:true,msg:'模拟：'+(x.pinned?'已置顶':'已取消置顶')};}
+    if(body.op==='update'){['title','kind','target','note','step'].forEach(k=>{if(k in body)x[k]=body[k];});return {ok:true,msg:'模拟：已改好'};}
+    return {ok:false,msg:'bad op'};}
+  if(path==='scopen'){const x=(P.sc||[]).find(q=>q.id===body.id);return x?{ok:true,msg:'模拟：打开 '+(x.target||x.title)+'（调试盘里没有真文件）'}:{ok:false,msg:'橱窗里没有这一件'};}
+  if(path==='roadmap'){const e=D.rtx||(D.rtx={set:{},add:[],tracks:[],summary:null,n:1}),r=routeVM(P),has=k=>r.milestones.some(x=>x.key===k);
+    if(body.op==='summary'){e.summary=String(body.summary||'');return {ok:true,msg:'模拟：现状记下了'};}
+    if(body.op==='track'){e.tracks.push({key:'u'+e.n++,title:body.title,note:body.note||'',parent:'',from:''});return {ok:true,msg:'模拟：线「'+body.title+'」开好了'};}
+    if(body.op==='status'){if(!has(body.key))return {ok:false,msg:'路线上没有这一步'};e.set[body.key]=Object.assign(e.set[body.key]||{},{status:body.status});return {ok:true,msg:'模拟：改成「'+({todo:'还没开始',active:'正在做',blocked:'卡住',done:'做完'})[body.status]+'」了'};}
+    if(body.op==='node'){const f={};['title','track','status','owner','note'].forEach(k=>{if(k in body)f[k]=body[k];});
+      if('due' in body){const d=new Date(body.due);if(body.due&&!isNaN(d)){f.due=d.toISOString();f.when='';}else{f.due='';f.when=body.due;}}
+      if('after' in body)f.after=String(body.after).split(',').map(x=>x.trim()).filter(Boolean);
+      if(body.key){if(!has(body.key))return {ok:false,msg:'路线上没有这一步'};e.set[body.key]=Object.assign(e.set[body.key]||{},f);return {ok:true,msg:'模拟：这一步改好了'};}
+      e.add.push(Object.assign({key:'s'+e.n++,track:'',title:'',status:'todo',owner:'',due:'',when:'',note:'',after:[],updated:''},f));return {ok:true,msg:'模拟：这一步加上了'};}
+    return {ok:false,msg:'bad op'};}
+  if(path==='discuss'){const L=topicsOf(P),now=()=>fmt(new Date());
+    if(!body){const t=L.find(x=>x.id===q.get('id'));return t?{ok:true,topic:topicVM(t,true)}:{ok:false,msg:'没有这个议题（可能刚被改动，等一下再看）'};}
+    if(body.op==='open'){const title=String(body.title||'').replace(/\s+/g,' ').trim();if(!title)return {ok:false,field:'title',msg:'还没填议题'};
+      const ms=(body.members||[]).filter(w=>P.ms.some(m=>m.who===w));if(ms.length<2)return {ok:false,field:'members',msg:'至少请两位成员参加，一个人议不起来'};
+      const id='d-'+String(L.length+1).padStart(3,'0'),blind=body.mode==='roundtable'?body.blind===true:body.blind!==false;
+      L.unshift({id,title:title.slice(0,80),mode:body.mode||'council',state:blind?'sealed':'open',round:0,max:Math.max(0,Math.min(5,+body.max_rounds||0)),blind,members:ms,by:'owner',prompt:String(body.prompt||title),entries:[],notes:[],verdict_full:null,created:now(),t:now()});panel();
+      return {ok:true,id,msg:'模拟：议题开好了（没有动真信箱）。点调试盘的「交一份稿」看成员交稿'};}
+    const t=L.find(x=>x.id===body.id);if(!t)return {ok:false,msg:'没有这个议题'};if(t.state==='closed')return {ok:false,msg:'这个议题已经定案，不能再改'};t.t=now();
+    if(body.op==='note'){t.notes.push({round:t.round,by:'owner',note:String(body.note||'').slice(0,600),t:now()});return {ok:true,msg:'模拟：记进这个议题了。成员下次读议题时会看到'};}
+    if(body.op==='reveal'){if(t.state!=='sealed')return {ok:false,msg:'已经开封了'};t.state='open';return {ok:true,msg:'模拟：已开封，现在能并排看各家的稿了'};}
+    if(body.op==='next'){if(t.state!=='open'||t.round>=t.max)return {ok:false,msg:'已经是最后一轮，只能进入裁决'};t.round++;return {ok:true,msg:'模拟：已推进。把新一轮的指令贴给各位成员'};}
+    if(body.op==='to_verdict'){if(t.state==='verdict')return {ok:false,msg:'已经在等裁决了'};t.state='verdict';panel();return {ok:true,msg:'模拟：已进入裁决，等你定案'};}
+    if(body.op==='verdict'){const sm=String(body.summary||'').trim();if(!sm)return {ok:false,field:'summary',msg:'还没写最终决议'};
+      t.state='closed';t.verdict_full={summary:sm.slice(0,600),minority:String(body.minority||'').trim().slice(0,600),by:'owner',t:now()};
+      if(body.showcase!==false)(P.sc||(P.sc=[])).unshift({id:'sc-'+String(100+D.seq++),kind:'decision',title:('决议：'+t.title).slice(0,60),target:'',note:sm.slice(0,160),step:body.step||'',pinned:false,by:'owner',t:now()});
+      panel();return {ok:true,msg:'模拟：已定案'+(body.showcase!==false?'，决议收进了成果橱窗':'')};}
+    return {ok:false,msg:'bad op'};}
+  if(path==='seat'){const m=P.ms.find(x=>x.who===body.who);if(!m)return {ok:false,msg:'信箱里没有这个成员'};
+    if(body.op==='role'){const role=String(body.role||'').trim(),squad=String(body.squad||'').trim();if(role.length>32||squad.length>24)return {ok:false,msg:'职责最多 32 个字，编制最多 24 个字'};
+      const R=rolesOf(P);if(role||squad)R[m.who]={role,squad};else delete R[m.who];return {ok:true,msg:'模拟：'+m.who+(role||squad?' 的职责记下了':' 的职责清掉了')};}
+    if(body.op==='lead'){const cur=leadsOf(P);P.leadSet=body.on===true?cur.concat(cur.includes(m.who)?[]:[m.who]):cur.filter(w=>w!==m.who);panel();
+      return {ok:true,leads:P.leadSet.slice(),msg:'模拟：'+m.who+(body.on===true?' 现在是核心席位':' 不再是核心席位')};}
+    return {ok:false,msg:'bad op'};}
+  if(path==='prompt'){const core=leadsOf(P),hub=core.length===1?core[0]:'',R=rolesOf(P),card=who=>({who,alias:ALIAS[who]||'',hub:core.includes(who),solo_hub:core.length<2,role:(R[who]||{}).role||'',text:promptOf(P,who,hub,core)});
+    if(body.op==='invite'){const who=String(body.who||'').trim().toLowerCase();if(!/^[a-z][a-z0-9-]{0,31}$/.test(who))return {ok:false,msg:'成员代号要用小写英文字母开头，后面只能跟小写字母、数字和短横线，最多 32 个字符'};
+      const isNew=!P.ms.some(m=>m.who===who);if(isNew){P.ms.push({who,st:'idle'});panel();}
+      return {ok:true,label:P.label,root:'',joined:true,prompts:[card(who)],msg:isNew?'模拟：已把 '+who+' 加进信箱（没有动真信箱）':''};}
+    return {ok:true,label:P.label,root:'',joined:true,prompts:P.ms.map(m=>card(m.who))};}
+  if(path==='newproj'){const label=String(body.label||'').trim(),ms=String(body.members||'').split(/[\s,，、;；]+/).filter(Boolean);
+    if(!/^[A-Za-z]:[\\/]/.test(String(body.root||'')))return {ok:false,field:'root',msg:'路径要写完整（从盘符开始）'};
+    const F={label,ms:ms.map(w=>({who:w.toLowerCase(),st:'idle'}))},core=Array.isArray(body.leads)?body.leads:body.mode!=='solo'&&F.ms[0]?[F.ms[0].who]:[],R=body.roles||{};
+    return {ok:true,i:0,label,root:body.root,seats:true,prompts:F.ms.map(m=>({who:m.who,alias:'',hub:core.includes(m.who),solo_hub:core.length<2,role:(R[m.who]||{}).role||'',text:promptOf(F,m.who,core.length===1?core[0]:'',core)})),msg:'模拟：「'+label+'」建好了（调试盘不建真信箱，也不会多出一个项目）'};}
   return {ok:false,msg:'调试盘没有模拟这个接口'};
 };
 
@@ -238,12 +369,12 @@ const PRE={
     D.gtodos=[{id:'g1',text:'每周日清一次全局待办',done:false},{id:'g2',text:'换显示器支架',done:true}];},
   empty(){D.P.tasks=[];D.P.todos=[];D.gtodos=[];}
 };
-reset(4);
+reset(4);D.P.meta={mode:'team',goal:'把塔台做成个人长期项目的展示台：目标、进度、成果一眼看全',archived:false};
 
 /* ---------- 面板 ---------- */
 let box=null;
 const CSS='.dbg{position:fixed;right:18px;top:84px;width:324px;z-index:50;border-radius:14px;background:rgba(18,23,30,.96);color:#e8edf2;font:12px/1.5 "Microsoft YaHei UI","Microsoft YaHei",sans-serif;box-shadow:0 16px 50px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.14);user-select:none}'+
-  '.dbg.fold{width:auto;top:20px!important;right:584px!important;left:auto!important}.dbg.fold .dbg-b{display:none}'+   /* 收起时停在顶栏中间的空当，不挡东西 */
+  '.dbg.fold{width:auto;top:auto!important;bottom:18px!important;right:18px!important;left:auto!important}.dbg.fold .dbg-b{display:none}'+   /* 收起时停在顶栏中间的空当，不挡东西 */
   
   '.dbg-h{height:36px;display:flex;align-items:center;gap:8px;padding:0 6px 0 14px;cursor:move;font-weight:700;letter-spacing:.1em;white-space:nowrap}'+
   '.dbg-h small{font-weight:400;color:#8d99a6;letter-spacing:0}.dbg-h button{margin-left:auto;width:26px;height:24px;border-radius:7px;text-align:center;color:#bac4ce}.dbg-h button:hover{background:rgba(255,255,255,.12)}'+
@@ -274,6 +405,9 @@ function panel(){
     '<div class="dbg-r"><em>额度</em>'+[['mix','有高有低'],['full','全满'],['low','全低'],['stale','全旧'],['none','没数据']].map(x=>btn('quota',x[0],x[1],D.quota===x[0])).join('')+'</div>'+
     '<div class="dbg-r"><em>路线</em>'+[['big','大路线 7 线 40 个'],['small','单线 5 个'],['none','没写路线']].map(x=>btn('route',x[0],x[1],D.route===x[0])).join('')+'</div>'+
     '<div class="dbg-r">'+[['many12','压力：12 线'],['many24','压力：24 线']].map(x=>btn('route',x[0],x[1],D.route===x[0])).join('')+btn('rtblock','1','卡住一件',D.rtBlock)+btn('rtlinks','1','跨线连线（示意）',D.rtLinks)+btn('rtsubs','1','小线（示意）',D.rtSubs)+btn('rtdelta','1','有变化（改四件）',D.rtDelta)+'</div>'+
+    '<div class="dbg-r"><em>展示台</em>'+[['solo','个人'],['duo','双人'],['team','多人']].map(x=>btn('pmode',x[0],x[1],metaOf(P).mode===x[0])).join('')+step('sc','成果',(P.sc||[]).length)+btn('arc','1','归档一个',D.arc)+'</div>'+
+    '<div class="dbg-r"><em>席位</em>'+[[0,'没有核心'],[1,'单中枢'],[2,'双核'],[3,'三席联席']].map(x=>btn('nlead',x[0],x[1],!P.leadSet&&D.nLead===x[0])).join('')+'</div>'+
+    '<div class="dbg-r"><em>议事厅</em>'+btn('hall','demo','四种阶段',D.hall==='demo')+btn('hall','none','没有议题',D.hall==='none')+btn('hpost','1','交一份稿')+'</div>'+
     '<div class="dbg-n">调的是第一个项目「调试项目」，其余项目是固定样子。在页面上点「已处理」、发信、加待办，改的也只是这里的假数据。</div>'
     :'<div class="dbg-n">现在看到的是真信箱的数据。调试启动时后端强制只读，所以输入框和「已处理」不会出现。</div>')+'</div>';
 }
@@ -286,20 +420,27 @@ function act(d,v){
   if(d==='replay'){if(typeof intro==='function')intro();return;}
   if(d==='on')D.on=v==='1';
   else if(d==='pre')PRE[v]();
-  else if(d==='n')setN(P.ms.length+ +v);
-  else if(d==='nset')setN(+v);
+  else if(d==='n'){P.topics=null;setN(P.ms.length+ +v);}
+  else if(d==='nset'){P.topics=null;setN(+v);}
+  else if(d==='nlead'){D.nLead=+v;P.leadSet=null;}
+  else if(d==='hall'){D.hall=v;P.topics=null;}
+  else if(d==='hpost')hallPost(P);
   else if(d==='np'||d==='npset'){D.np=Math.max(1,Math.min(24,d==='np'?D.np+ +v:+v));}
   else if(d==='all')P.ms.forEach(m=>setSt(m,v));
   else if(d==='m'){const m=P.ms.find(x=>x.who===v);if(m)setSt(m,STS[(STS.indexOf(dst(P,m))+1)%STS.length]);}
   else if(d.startsWith('t-')){const t=d.slice(2);setTier(t,P.tasks.filter(x=>x.tier===t).length+ +v);}
   else if(d==='todo')setTodos(P.todos.length+ +v);
   else if(d==='quota')D.quota=v;
-  else if(d==='route'){D.route=v;D.seen=null;}
+  else if(d==='route'){D.route=v;D.seen=null;D.rtx=null;}
+  else if(d==='pmode')metaOf(P).mode=v;
+  else if(d==='sc'){const n=Math.max(0,Math.min(5,(P.sc||[]).length+ +v));P.sc=mkSc(n);}
+  else if(d==='arc')D.arc=!D.arc;
   else if(d==='rtblock')D.rtBlock=!D.rtBlock;
   else if(d==='rtlinks')D.rtLinks=!D.rtLinks;
   else if(d==='rtsubs')D.rtSubs=!D.rtSubs;
   else if(d==='rtdelta')D.rtDelta=!D.rtDelta;
   panel();refresh(d==='route');
+  if((d==='hpost'||d==='hall')&&typeof loadTopic==='function')setTimeout(loadTopic,60);
 }
 document.addEventListener('DOMContentLoaded',()=>{
   document.head.insertAdjacentHTML('beforeend','<style>'+CSS+'</style>');

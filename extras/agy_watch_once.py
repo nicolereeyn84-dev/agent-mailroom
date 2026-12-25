@@ -36,13 +36,16 @@ def latest_sent_utc(root: Path):
     return latest
 
 
-def run_digest(mailroom: str, root: str, human: str, cursor: str, recipient=None):
+def run_digest(mailroom: str, root: str, human: str, cursor: str, recipient=None, timeout: int = 120):
     cmd = [sys.executable, "-B", mailroom, "--root", root, "digest", "--human", human, "--format", "text"]
     if cursor:
         cmd += ["--cursor", cursor]
     if recipient:
         cmd += ["--me", recipient]
-    p = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=20)
+    try:
+        p = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, "__TIMEOUT__"
     if p.returncode != 0:
         return None, p.stderr.strip()
     return p.stdout.strip(), ""
@@ -61,6 +64,8 @@ def main():
     ap.add_argument("--me", help="Wake only for mail and waits addressed to this member.")
     ap.add_argument("--cursor", required=True, help="External digest cursor file (outside mailbox).")
     ap.add_argument("--interval-seconds", type=float, default=5.0, help="Local disk poll interval (0 LLM tokens).")
+    ap.add_argument("--timeout", type=int, default=120,
+                    help="Subprocess timeout per digest check in seconds (default 120; raise to 240 on large shared drives).")
     ap.add_argument("--stall-minutes", type=float, default=0.0,
                     help="Optional: wake up if no letter was sent in this many minutes (0 = disabled).")
     ap.add_argument("--max-minutes", type=float, default=60.0, help="Maximum wait duration before clean exit.")
@@ -68,9 +73,21 @@ def main():
 
     root = Path(a.root)
     deadline = time.time() + a.max_minutes * 60.0
+    timeout_streak = 0
     while True:
-        out, err = run_digest(a.mailroom, a.root, a.human, a.cursor, a.me)
+        out, err = run_digest(a.mailroom, a.root, a.human, a.cursor, a.me, timeout=a.timeout)
         now_local = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+        if err == "__TIMEOUT__":
+            timeout_streak += 1
+            if timeout_streak >= 3:
+                print(f"[EVENT:ERROR] {now_local}\ndigest 连续 {timeout_streak} 次超时（>{a.timeout}s），请检查共享盘或提高 --timeout。")
+                return 1
+            if time.time() >= deadline:
+                print(f"[EVENT:TIMEOUT] {now_local}\n监听满 {a.max_minutes:.1f} 分钟无变化（NO_CHANGE）。")
+                return 0
+            time.sleep(min(max(a.interval_seconds, 10.0), max(0.05, deadline - time.time())))
+            continue
+        timeout_streak = 0
         if err:
             print(f"[EVENT:ERROR] {now_local}\n{err}")
             return 1

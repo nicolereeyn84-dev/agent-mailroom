@@ -17,11 +17,13 @@ Project configuration (no hardcoded personal paths):
   --projects-file projects.json                (JSON list of {"desktop","label","root"})
 """
 import argparse
+import importlib.util
 import json
 import os
 import sys
 import time
 from datetime import datetime, timezone, timedelta
+from functools import lru_cache
 from pathlib import Path
 
 def local_tz():
@@ -77,8 +79,160 @@ def concise(value, limit=60):
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def optional_json(path):
+    try:
+        return load_json(path) if path.is_file() else None
+    except (ValueError, OSError):
+        return None
+
+
+@lru_cache(maxsize=1)
+def discussion_kernel():
+    """Use the packaged kernel's visibility policy. Never import from a mailbox."""
+    script = Path(__file__).resolve().parents[1] / "scripts" / "mailroom.py"
+    if not script.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("_tower_mailroom", script)
+    kernel = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(kernel)
+    return kernel if hasattr(kernel, "discussion_view") else None
+
+
+def scan_discussions(root, human):
+    parent = root / "discussions"
+    if not parent.is_dir():
+        return []
+    kernel = discussion_kernel()
+    if kernel is None:
+        return []
+    topics = []
+    for folder in kernel.topic_dirs(parent):
+        try:
+            meta, entries = kernel.discussion_snapshot(folder)
+            if human != "owner" and human not in meta["members"] and human != meta["chair"]:
+                if not kernel.manages(root, human):
+                    continue
+            view = kernel.discussion_view(meta, entries, human)
+            topics.append({"meta": view["meta"], "entries": view["entries"],
+                           "submitted": view["submitted"], "pending": view["pending"]})
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    return topics
+
+
+def project_summary(root, participants):
+    data = optional_json(root / "project.json")
+    if not isinstance(data, dict):
+        data = {}
+    count = len(participants)
+    kernel = discussion_kernel()
+    leads, roles = kernel.seats(data, participants) if kernel else ([], {})
+    mode = data.get("mode")
+    if mode not in ("solo", "duo", "team"):
+        mode = "solo" if count <= 2 else "duo" if count == 3 else "team"
+    return {"mode": mode, "goal": data["goal"] if isinstance(data.get("goal"), str) else "",
+            "archived": data.get("archived") is True, "leads": leads, "roles": roles}
+
+
+def event_time(value):
+    stamp = parse_iso(value) if isinstance(value, str) else None
+    if stamp is None:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+
+
+def showcase_items(root):
+    data = optional_json(root / "showcase" / "items.json")
+    rows = data.get("items") if isinstance(data, dict) else data
+    if not isinstance(rows, list):
+        return []
+    items = [row for row in rows if isinstance(row, dict)
+             and all(isinstance(row.get(k), str) and row[k] for k in ("id", "title", "updated"))]
+    return sorted(items, key=lambda r: (r.get("pinned") is True, event_time(r["updated"]),
+                                        len(r["id"]), r["id"]), reverse=True)
+
+
+def kb_items(root):
+    """v3.1.0: lock-free read-only scan of mailbox/kb/kb-*.json metadata (bodies loaded on demand)."""
+    folder = root / "kb"
+    if not folder.is_dir():
+        return []
+    rows = []
+    try:
+        entries = list(folder.iterdir())
+    except OSError:
+        return []
+    for p in entries:
+        if not p.is_file() or p.suffix != ".json" or not p.stem.startswith("kb-"):
+            continue
+        num_s = p.stem[3:]
+        if not num_s.isdigit():
+            continue
+        row = optional_json(p)
+        if not isinstance(row, dict) or row.get("id") != p.stem or not isinstance(row.get("title"), str):
+            continue
+        rows.append(row)
+    rows.sort(key=lambda r: (
+        r.get("pinned") is True,
+        (r.get("status") or "active") == "active",
+        len(r.get("verified_by") or []),
+        str(r.get("updated_at") or ""),
+        int(r["id"][3:]),
+    ), reverse=True)
+    return rows
+
+
+def aggregate_progress(base, letters, outcomes):
+    """Read the full scan, before the legacy 20-letter and 50-outcome display limits."""
+    events = []
+
+    def event(kind, key, ts, title, actor, ref, detail="", step=""):
+        if not isinstance(ts, str) or not parse_iso(ts):
+            return
+        events.append({"id": kind + ":" + key, "ts": ts, "kind": kind, "title": title or "",
+                       "detail": detail or "", "actor": actor or "", "ref": ref, "step": step or ""})
+
+    roadmap = base["roadmap"]
+    milestones = roadmap.get("milestones") if isinstance(roadmap, dict) else None
+    progress = base["roadmap_progress"]
+    for m in milestones if isinstance(milestones, list) else []:
+        if not isinstance(m, dict) or not isinstance(m.get("key"), str):
+            continue
+        status = m.get("status")
+        progress[status if status in ("todo", "active", "blocked", "done") else "todo"] += 1
+        progress["total"] += 1
+        if status == "done":
+            key = m["key"]
+            event("milestone_done", key, m.get("done_at") or m.get("updated"), m.get("title") or key,
+                  m.get("done_by") or m.get("owner"), key, m.get("note"), key)
+    if progress["total"]:
+        progress["pct"] = round(100 * progress["done"] / progress["total"])
+
+    counts = {}
+    for row in outcomes:
+        ref = row.get("letter") or row["key"]
+        prefix = row["kind"] + ":" + ref
+        counts[prefix] = counts.get(prefix, 0) + 1
+        event("outcome", "%s:%d" % (prefix, counts[prefix]), row["at"], row["text"],
+              row["by"], ref, row.get("result") or row.get("subject"))
+    for msg in letters:
+        if msg["important"]:
+            event("important_letter", msg["id"], msg["sent"], msg["subject"], msg["from"], msg["id"])
+    for item in base["showcase"]:
+        event("showcase", item["id"], item.get("created") or item["updated"], item["title"], item.get("by"),
+              item["id"], item.get("note"), item.get("step"))
+    for topic in base["discussions"]:
+        meta = topic["meta"]
+        verdict = meta.get("verdict")
+        if meta["phase"] == "closed" and isinstance(verdict, dict):
+            event("verdict", meta["id"], verdict.get("ts") or meta.get("updated"), meta.get("title"),
+                  verdict.get("by"), meta["id"], verdict.get("summary"), verdict.get("step"))
+    events.sort(key=lambda e: (event_time(e["ts"]), e["id"]), reverse=True)
+    base["chronicle"] = events[:60]
+
+
 def scan_mailbox(desktop: str, label: str, root_str: str, human: str = "owner", now=None):
-    """100% read-only scan of one v1/v2/v2.3/v2.4 mailbox."""
+    """Read-only scan of a format-1 mailbox through v3.0."""
     root = Path(root_str)
     now = now or datetime.now(timezone.utc)
     base = {
@@ -91,6 +245,13 @@ def scan_mailbox(desktop: str, label: str, root_str: str, human: str = "owner", 
         "total_letters": 0,
         "latest": None,
         "timeline": [],       # newest 20 letters with badges and body path
+        "project_meta": {"mode": "solo", "goal": "", "archived": False, "leads": [], "roles": {}},
+        "members": [],
+        "discussions": [],
+        "roadmap_progress": {"done": 0, "active": 0, "blocked": 0, "todo": 0, "total": 0, "pct": 0},
+        "showcase": [],
+        "kb": [],
+        "chronicle": [],      # mixed project events, independent of the letter timeline
         "human_queue": [],    # blocking agent items (red light on pill)
         "human_tasks": [],    # v2.4: all 4-tier agent tasks (blocking/timed/normal/low)
         "soft_waits": [],     # soft owner waits (with default)
@@ -103,7 +264,8 @@ def scan_mailbox(desktop: str, label: str, root_str: str, human: str = "owner", 
         "member_rows": [],    # per-member rich status with stale-focus auto-fallback
         "participants": [],
         "aliases": {},        # v2.4: who -> display name
-        "roadmap": None,      # v2.4: single-writer milestones from roadmap/info.json
+        "roadmap": None,      # v2.4: milestones from roadmap/info.json
+        "roadmap_stale": {"letters_since": 0, "verdicts_since": 0, "stale": False},
         "outcomes": [],       # v2.4: aggregated send --done + pool-done outcomes
         "pin": None,
         "hint": "",
@@ -114,6 +276,11 @@ def scan_mailbox(desktop: str, label: str, root_str: str, human: str = "owner", 
     people_dir = root / "participants"
     participants = [k for k, _ in records(people_dir)]
     base["participants"] = participants
+    base["project_meta"] = project_summary(root, participants)
+    base["discussions"] = scan_discussions(root, human)
+    base["members"] = base["member_rows"]
+    base["showcase"] = showcase_items(root)
+    base["kb"] = kb_items(root)
     pin_path = root / "pin" / "info.json"
     if pin_path.is_file():
         try:
@@ -184,6 +351,7 @@ def scan_mailbox(desktop: str, label: str, root_str: str, human: str = "owner", 
                 "sent_local": sent_dt.astimezone().strftime("%m-%d %H:%M") if sent_dt else "",
                 "age_min": age_m,
                 "need_human": msg.get("need_human"),
+                "human_options": msg.get("human_options"),
                 "priority": msg.get("priority"),
                 "due": msg.get("due"),
                 "via": msg.get("via"),
@@ -214,6 +382,7 @@ def scan_mailbox(desktop: str, label: str, root_str: str, human: str = "owner", 
                 pass
     outcomes.sort(key=lambda x: (x.get("at") or "", x.get("letter") or x.get("key") or ""), reverse=True)
     base["outcomes"] = outcomes[:50]
+    aggregate_progress(base, letters, outcomes)
 
     letters.sort(key=lambda x: (x["sent"], x["id"]))
     for l in letters:
@@ -247,6 +416,12 @@ def scan_mailbox(desktop: str, label: str, root_str: str, human: str = "owner", 
             tier = raw_tier if raw_tier in valid_tiers else ("timed" if l.get("due") else "blocking")
             raw_via = (l.get("via") or "").strip().lower()
             via = "window" if l.get("gate_owner") else (raw_via if raw_via in ("tower", "window") else "tower")
+            raw_opts = l.get("human_options") if isinstance(l.get("human_options"), list) else []
+            opts = [[str(x).strip() for x in g if str(x).strip()][:8] for g in raw_opts if isinstance(g, list)][:12]
+            art_names = []
+            for a in l.get("artifacts") or []:
+                if isinstance(a, dict) and a.get("path"):
+                    art_names.append(str(a["path"]).rsplit("/", 1)[-1])
             entry = {
                 "kind": "need_human",
                 "from": l["from"],
@@ -256,6 +431,9 @@ def scan_mailbox(desktop: str, label: str, root_str: str, human: str = "owner", 
                 "due": l.get("due"),
                 "via": via,
                 "need": "；".join(items),
+                "items": items,
+                "options": opts,
+                "arts": art_names[:8],
                 "gate_owner": l.get("gate_owner"),
                 "age_min": l["age_min"],
                 "letter_path": l["letter_path"],
@@ -325,8 +503,23 @@ def scan_mailbox(desktop: str, label: str, root_str: str, human: str = "owner", 
         if not is_paused and len(unseen) >= 3 and unseen[0]["age_min"] is not None and unseen[0]["age_min"] >= 10:
             base["unread_alerts"].append({"who": who, "count": len(unseen), "oldest_min": unseen[0]["age_min"]})
 
+        # Optional wait-expiry marker written by pollers when exiting on timeout (v3.0.2)
+        watch_expired = ""
+        we = optional_json(p / "watch_expired.json")
+        if isinstance(we, dict) and we.get("expired_at"):
+            we_dt = parse_iso(we.get("expired_at"))
+            if we_dt:
+                if we_dt.tzinfo is None:
+                    we_dt = we_dt.replace(tzinfo=timezone.utc)
+                if (now - we_dt).total_seconds() <= 86400 and (last_act_dt is None or we_dt >= last_act_dt):
+                    watch_expired = we.get("expired_at")
+
+        seat = base["project_meta"]["roles"].get(who, {})
         base["member_rows"].append({
             "who": who,
+            "is_lead": who in base["project_meta"]["leads"],
+            "role": seat.get("role", ""),
+            "squad": seat.get("squad", ""),
             "alias": aliases.get(who),
             "state": state_tag,
             "sent_count": len(my_sent),
@@ -336,6 +529,7 @@ def scan_mailbox(desktop: str, label: str, root_str: str, human: str = "owner", 
             "focus_on": (focus.get("on") if focus else None) or "-",
             "focus_text": concise(focus_text, 72),
             "focus_stale": focus_stale,
+            "watch_expired": watch_expired,
         })
 
         for k, v in records(p / "waiting"):
@@ -419,6 +613,25 @@ def scan_mailbox(desktop: str, label: str, root_str: str, human: str = "owner", 
         base["level"], base["icon"], base["status_text"] = "dormant", "⚪", "已休眠"
         if base["latest"]:
             base["hint"] = f"末信 {base['latest']['id']} ({fmt_age(latest_age)})"
+    # v3.0.2: roadmap staleness telemetry (count new non-superseded letters & closed verdicts since roadmap.updated)
+    rm_upd = parse_iso((base.get("roadmap") or {}).get("updated")) if isinstance(base.get("roadmap"), dict) else None
+    if rm_upd and rm_upd.tzinfo is None:
+        rm_upd = rm_upd.replace(tzinfo=timezone.utc)
+    n_let_since = sum(1 for l in letters if not l.get("superseded_by") and l.get("sent_dt") and (rm_upd is None or l["sent_dt"] > rm_upd))
+    n_ver_since = 0
+    for d in base.get("discussions") or []:
+        dm = d.get("meta") if isinstance(d, dict) else None
+        if isinstance(dm, dict) and dm.get("phase") == "closed":
+            vdt = parse_iso(((dm.get("verdict") or {}).get("ts")) or dm.get("updated"))
+            if vdt and vdt.tzinfo is None:
+                vdt = vdt.replace(tzinfo=timezone.utc)
+            if vdt and (rm_upd is None or vdt > rm_upd):
+                n_ver_since += 1
+    base["roadmap_stale"] = {
+        "letters_since": n_let_since,
+        "verdicts_since": n_ver_since,
+        "stale": bool(n_let_since >= 6 or n_ver_since >= 2),
+    }
     return base
 
 

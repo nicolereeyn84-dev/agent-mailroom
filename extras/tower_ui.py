@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import queue
+import re
 import secrets
 import subprocess
 import sys
@@ -77,6 +78,26 @@ def read_quota(root, who):
     return {"label": label, "pct": pct, "resets": str(d.get("resets") or "")[:16],
             "note": " ".join(str(d.get("note") or "").split())[:40], "by": str(d.get("by") or "")[:20],
             "stale": age_h is None or age_h > 4}
+
+
+def clean_multiline(text):
+    """v3.0.2：保留用户刻意敲的换行（Shift+Enter），同时对单行文本保持与旧版完全一致的空白规整。"""
+    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    if "\n" not in raw:
+        return " ".join(raw.split())
+    lines = [ln.rstrip() for ln in raw.split("\n")]
+    out, blanks = [], 0
+    for ln in lines:
+        if not ln.strip():
+            blanks += 1
+            if out and blanks <= 1:
+                out.append("")
+        else:
+            blanks = 0
+            out.append(ln)
+    while out and not out[-1]:
+        out.pop()
+    return "\n".join(out)
 
 
 class Backend:
@@ -392,12 +413,17 @@ class Backend:
                 used.append(int(m.group(1)))
         return "%s-%03d" % (self.human, max(used) + 1)
 
-    def send(self, i, to, text, nonce, who="", cc_hub=True, urgent=True):
+    def send(self, i, to, text, nonce, who="", cc_hub=True, urgent=True, important=False, step=""):
         """to：hub 只给中枢 / all 全员 / one 给 who 这一个成员（成员卡里的留言）。
         v2.4：to=all 且 urgent=False 是给全员的普通消息（不是突发指令，不打断在途任务）。
-        one 默认抄送中枢（antigravity-009）；cc_hub=False 才是纯一对一；who 就是中枢时只发中枢。"""
+        one 默认抄送中枢（antigravity-009）；cc_hub=False 才是纯一对一；who 就是中枢时只发中枢。
+        v3.0.2：保留用户多行换行；可选 important=True（--important）与 step="节点=状态"（--step）。"""
         cc_hub = bool(cc_hub) if to == "one" else False
-        text = " ".join((text or "").split())
+        important = bool(important)
+        step = str(step or "").strip()
+        if step and not re.fullmatch(r"[^\s\-=][^\s=]{0,39}=(todo|active|blocked|done)", step):
+            return {"ok": False, "msg": "路线推进格式不对（应为 节点代号=状态）"}
+        text = clean_multiline(text)
         if not text:
             return {"ok": False, "msg": "没有内容"}
         if len(text) > MAX_TEXT:
@@ -422,6 +448,7 @@ class Backend:
             if not rcpt:
                 return {"ok": False, "msg": "找不到收件人"}
             stamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M UTC%z")
+            flat = text.replace("\n", " ")
             if to == "one":
                 # 首行按实际收件人写（codex-014）：抄送了就说抄送了，给中枢本人就不说「中枢没收到」
                 if who == vm_hub:
@@ -433,18 +460,18 @@ class Backend:
                 else:
                     head = "【只发给你一人，中枢未抄送】"
                     tail = "影响别人的事请你自己同步给中枢。"
-                subject = "用户给 %s 的留言：%s" % (who, tower.concise(text, 30))
+                subject = "用户给 %s 的留言：%s" % (who, tower.concise(flat, 30))
                 body = "%s\n%s · %s\n\n%s高危动作仍需到执行端窗口当面授权。\n" % (head, stamp, text, tail)
             elif to == "all" and not urgent:
-                subject = "用户给全员的消息：" + tower.concise(text, 30)
+                subject = "用户给全员的消息：" + tower.concise(flat, 30)
                 body = ("【用户给全员的消息 · %s】%s\n\n这不是突发指令：手上的事不用停，看到后按需跟进。"
                         "高危动作仍需到执行端窗口当面授权。\n" % (stamp, text))
             else:
-                subject = "突发指令：" + tower.concise(text, 36)
+                subject = "突发指令：" + tower.concise(flat, 36)
                 body = ("【用户突发指令 · %s】%s\n\n在途且不冲突的任务不撤回，下一拍对齐并广播口径。"
                         "高危动作仍需到执行端窗口当面授权。\n" % (stamp, text))
             rec["_plan"] = {"root": root, "id": self._next_letter_id(root), "rcpt": rcpt,
-                            "subject": subject, "body": body,
+                            "subject": subject, "body": body, "important": important, "step": step,
                             "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest()}
             return None
 
@@ -461,14 +488,21 @@ class Backend:
                     return {"ok": True, "posted": plan["id"],
                             "msg": "已进信箱：%s → %s（核对到已发出）" % (plan["id"], "、".join(plan["rcpt"]))}
                 return {"ok": False, "msg": "信件号 %s 已被另一封内容不同的信占用，这一封没有发出，请再发一次。" % plan["id"]}
-            ok, out = self._mailroom(i, ["send", "--me", self.human, "--id", plan["id"], "--to"] + plan["rcpt"] +
-                                     ["--subject", plan["subject"], "--body", "-"], stdin=plan["body"].encode("utf-8"))
+            cmd = ["send", "--me", self.human, "--id", plan["id"], "--to"] + plan["rcpt"] + [
+                "--subject", plan["subject"], "--body", "-"]
+            if plan.get("important"):
+                cmd.append("--important")
+            if plan.get("step"):
+                cmd += ["--step", plan["step"]]
+            ok, out = self._mailroom(i, cmd, stdin=plan["body"].encode("utf-8"))
             if not ok:
                 return {"ok": False, "msg": "没发出去：" + out}
             return {"ok": True, "posted": plan["id"],
                     "msg": "已进信箱：%s → %s" % (plan["id"], "、".join(plan["rcpt"]))}
         what = (["send", root, to, text] + ([who, {"cc_hub": cc_hub}] if to == "one" else [])
-                + ([{"urgent": False}] if to == "all" and not urgent else []))
+                + ([{"urgent": False}] if to == "all" and not urgent else [])
+                + ([{"important": True}] if important else [])
+                + ([{"step": step}] if step else []))
         return self._once(nonce, what, prepare, execute, needs_plan=True)
 
 

@@ -43,7 +43,7 @@ class TestV24Protocol(unittest.TestCase):
     def test_version_is_24_and_format_still_1(self):
         proc = subprocess.run([sys.executable, str(SCRIPT), "--version"], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(proc.returncode, 0)
-        self.assertRegex(proc.stdout + proc.stderr, r"agent-mailroom 2\.[4-9]")
+        self.assertEqual(proc.stdout.strip(), "agent-mailroom 3.1.0 (mailbox format 1)")
         fmt = json.loads((self.box / "format" / "info.json").read_text(encoding="utf-8"))
         self.assertEqual(fmt, {"format": "agent-mailroom", "version": 1})
 

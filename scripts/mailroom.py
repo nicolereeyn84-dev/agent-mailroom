@@ -1,7 +1,7 @@
 """A shared-directory mailbox. Requires Python 3.8+ and atomic directory rename.
 
-Script version 2.6. The mailbox format on disk is still {"format": "agent-mailroom", "version": 1}:
-everything v2.x adds is an extra file or folder that v1 scripts never look at, so old and
+Script version 3.1.0. The mailbox format on disk is still {"format": "agent-mailroom", "version": 1}:
+new features use optional fields, files and folders that v1 scripts ignore, so old and
 new scripts can work on the same mailbox.
 """
 import argparse
@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import sys
 import time
 from datetime import datetime, timezone, timedelta
@@ -16,10 +17,21 @@ from pathlib import Path, PureWindowsPath
 from uuid import uuid4
 
 
-VERSION = "agent-mailroom 2.6 (mailbox format 1)"
+VERSION = "agent-mailroom 3.1.0 (mailbox format 1)"
+DISCUSSION_MODES = ("council", "debate", "roundtable")
+DISCUSSION_STYLES = ("free", "story", "plain")
+DISCUSS_NOTE_MAX = 2000
+DISCUSS_VERDICT_MAX = 2000
+DISCUSS_MAX_EXTEND_ROUNDS = 10
 PRIORITY_TIERS = ("blocking", "timed", "normal", "low")
 REPLY_MODES = ("tower", "window")
 MILESTONE_STATUSES = ("todo", "active", "blocked", "done")
+PROJECT_MODES = ("solo", "duo", "team")
+SHOWCASE_KINDS = ("doc", "web", "release", "decision", "note")
+KB_KINDS = ("watchdog", "tool", "pitfall", "playbook", "convention")
+KB_CLIENTS = ("all", "claude-code", "codex", "agy", "gemini", "human")
+KB_STATUSES = ("active", "superseded", "deprecated")
+KB_BODY_MAX = 32000
 
 
 def artifact_file(root, value):
@@ -486,7 +498,8 @@ def body_bytes(source):  # v2: "-" reads the letter body from standard input
     return sys.stdin.buffer.read() if source == "-" else Path(source).read_bytes()
 
 
-OPTIONAL_SEND_FIELDS = ("artifacts", "input_ready", "need_human", "gate_owner", "supersedes", "resolves", "priority", "due", "done", "via", "important")
+OPTIONAL_SEND_FIELDS = ("artifacts", "input_ready", "need_human", "human_options", "gate_owner", "supersedes", "resolves",
+                        "priority", "due", "done", "via", "important", "showcase_sha256")
 
 
 def post(folder, data, body):
@@ -632,6 +645,12 @@ class DirLock:
             try:
                 os.mkdir(self.lock_dir)
                 return self
+            except PermissionError:
+                # Windows can report ERROR_ACCESS_DENIED while another handle
+                # still refers to the just-removed lock. Never steal a live lock.
+                if os.name != "nt" or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.015)
             except FileExistsError:
                 try:
                     age = time.time() - self.lock_dir.stat().st_mtime
@@ -649,6 +668,850 @@ class DirLock:
             os.rmdir(self.lock_dir)
         except OSError:
             pass
+
+
+def short_field(value, field, limit):
+    value = " ".join(value.split())
+    if len(value) > limit:
+        raise ValueError("%s exceeds %d characters." % (field, limit))
+    return value
+
+
+def seats(data, participants):
+    hub = data.get("hub") or "hub"
+    leads = data.get("leads", [hub])
+    if not isinstance(leads, list):
+        leads = []
+    leads = list(dict.fromkeys(w for w in leads if isinstance(w, str) and w in participants))
+    roles = {}
+    raw = data.get("roles")
+    if isinstance(raw, dict):
+        for who, role in raw.items():
+            if who in participants and isinstance(role, dict):
+                roles[who] = {k: role[k] if isinstance(role.get(k), str) else "" for k in ("role", "squad")}
+    return leads, roles
+
+
+def manages(root, who, data=None):
+    if who in ("owner", "hub"):
+        return True
+    launch = root / "launch" / "info.json"
+    if launch.is_file() and who == load(launch)["letter"]["from"]:
+        return True
+    if data is None:
+        data = project_meta(root)
+    return who == data.get("hub") or who in seats(data, [who])[0]
+
+
+def project_meta(root, changes=None, role_patch=None, actor=None):
+    """Keep implicit modes implicit so an old or growing roster needs no migration."""
+    path = root / "project.json"
+
+    def read():
+        data = load(path) if path.exists() else {}
+        if not isinstance(data, dict):
+            raise ValueError("Invalid project.json")
+        return data
+
+    if changes or role_patch:
+        with DirLock(root):
+            data = read()
+            if actor and ("leads" in changes or role_patch) and not manages(root, actor, data):
+                raise ValueError("Only project managers can change seats.")
+            if role_patch:
+                who, role, squad = role_patch
+                roles = data.setdefault("roles", {})
+                if not isinstance(roles, dict) or not isinstance(roles.get(who, {}), dict):
+                    raise ValueError("Invalid project roles.")
+                if squad is None:
+                    squad = roles.get(who, {}).get("squad", "")
+                if role or squad:
+                    roles[who] = {"role": role, "squad": squad}
+                else:
+                    roles.pop(who, None)
+            data.update(changes, meta_updated=utc())
+            marker(path, data)
+    else:
+        data = read()
+    participants = [who for who, _ in records(root / "participants")]
+    count = len(participants)
+    data["leads"], data["roles"] = seats(data, participants)
+    if data.get("mode") not in PROJECT_MODES:
+        data["mode"] = "solo" if count <= 2 else "duo" if count == 3 else "team"
+    if not isinstance(data.get("goal"), str):
+        data["goal"] = ""
+    data["archived"] = data.get("archived") is True
+    return data
+
+
+def showcase_fields(a, root, prefix=""):
+    """Validate before publishing a letter. Targets are opaque, never opened here."""
+    fields = {}
+    for key in ("title", "kind", "target", "note", "step"):
+        value = getattr(a, prefix + key)
+        if value is None:
+            continue
+        value = value.strip()
+        if key in ("title", "note"):
+            value = short_field(value, key, 60 if key == "title" else 160)
+            if key == "title" and not value:
+                raise ValueError("A showcase title is required.")
+        elif key == "step" and value:
+            steps = (roadmap_of(root) or {}).get("milestones") or []
+            if not any(m.get("key") == value for m in steps):
+                raise ValueError("Unknown showcase milestone: " + value)
+        elif key == "target" and any(ord(c) < 32 for c in value):
+            raise ValueError("Invalid showcase target.")
+        fields[key] = value
+    if prefix and fields and "title" not in fields:
+        raise ValueError("Give --showcase-title with showcase options.")
+    return fields
+
+
+def showcase_store(root):
+    path = root / "showcase" / "items.json"
+    data = load(path) if path.exists() else {"items": []}
+    if isinstance(data, list):
+        data = {"items": data}
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        raise ValueError("Invalid showcase/items.json")
+    items = data["items"]
+    sent = data.setdefault("sent", {})
+    if not isinstance(sent, dict) or not isinstance(data.get("next_id", 1), int):
+        raise ValueError("Invalid showcase ledger.")
+    ids = set()
+    for row in items:
+        if (not isinstance(row, dict) or not isinstance(row.get("id"), str)
+                or not re.fullmatch(r"sc-[0-9]{3,}", row["id"]) or row["id"] in ids
+                or not isinstance(row.get("updated"), str) or not isinstance(row.get("title"), str)):
+            raise ValueError("Invalid or duplicate showcase item.")
+        ids.add(row["id"])
+    data["next_id"] = max(data.get("next_id", 1), 1 + max((int(k[3:]) for k in ids), default=0))
+    return data
+
+
+def add_showcase(store, who, fields):
+    now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    item = dict(kind="note", target="", note="", step="", pinned=False, by=who,
+                created=now, updated=now, id="sc-%03d" % store["next_id"])
+    item.update(fields)
+    store["next_id"] += 1
+    store["items"].append(item)
+    return item
+
+
+def showcase_order(row):
+    stamp = datetime.fromisoformat(row["updated"].replace("Z", "+00:00"))
+    if not stamp.tzinfo:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return row.get("pinned") is True, stamp, int(row["id"][3:])
+
+
+def showcase_command(root, a):
+    folder = root / "showcase"
+    if a.operation == "list":
+        items = showcase_store(root)["items"]
+        items.sort(key=showcase_order, reverse=True)
+        return {"items": items}
+    if a.operation != "remove":
+        changes = showcase_fields(a, root)
+        if a.pin is not None:
+            changes["pinned"] = a.pin
+        if not changes:
+            raise ValueError("Give at least one showcase change.")
+    if a.operation != "add" and not folder.is_dir():
+        raise ValueError("Unknown showcase ID: " + a.id)
+    with DirLock(folder):
+        store = showcase_store(root)
+        items = store["items"]
+        if a.operation == "add":
+            result = {"item": add_showcase(store, a.me, changes)}
+        else:
+            item = next((x for x in items if x["id"] == a.id), None)
+            if item is None:
+                raise ValueError("Unknown showcase ID: " + a.id)
+            if a.operation == "remove":
+                items.remove(item)
+                result = {"removed": a.id}
+            else:
+                item.update(changes, updated=datetime.now(timezone.utc).isoformat(timespec="microseconds"))
+                result = {"item": item}
+        marker(folder / "items.json", store)
+        return result
+
+
+def kb_number(key):
+    return int(key[3:]) if isinstance(key, str) and re.fullmatch(r"kb-[0-9]{3,}", key) else 0
+
+
+def parse_kb_clients(raw):
+    """Parse --for client tag(s); defaults to ['all'] when omitted."""
+    if not raw:
+        return ["all"]
+    items = raw if isinstance(raw, (list, tuple)) else [raw]
+    out = []
+    for chunk in items:
+        for part in re.split(r"[\s,，、;；]+", str(chunk or "").strip().lower()):
+            if not part:
+                continue
+            if part not in KB_CLIENTS:
+                raise ValueError("Invalid KB client '%s' (choose %s)." % (part, "/".join(KB_CLIENTS)))
+            if part not in out:
+                out.append(part)
+    if not out:
+        return ["all"]
+    return ["all"] if "all" in out else out
+
+
+def kb_write_text(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / (".tmp-" + uuid4().hex)
+    tmp.write_text(text, encoding="utf-8", newline="\n")
+    os.replace(tmp, path)
+
+
+def kb_check_file(root, entry):
+    ref = entry.get("file_ref")
+    if not ref:
+        return None
+    expected = entry.get("file_sha256")
+    try:
+        actual = artifact_hash(root, ref)["sha256"]
+        state = "match" if actual == expected else "changed"
+        return {"path": ref, "state": state, "expected": expected, "actual": actual}
+    except (OSError, ValueError) as exc:
+        return {"path": ref, "state": "unavailable: " + str(exc), "expected": expected, "actual": None}
+
+
+def kb_sort_key(row):
+    return (
+        row.get("pinned") is True,
+        row.get("status", "active") == "active",
+        len(row.get("verified_by") or []),
+        row.get("updated_at") or "",
+        kb_number(row.get("id", "")),
+    )
+
+
+def kb_scan(root, kind=None, client=None, include_all=False):
+    """Read-only lock-free scan of mailbox/kb/kb-*.json entries."""
+    folder = root / "kb"
+    if not folder.is_dir():
+        return []
+    rows = []
+    for p in folder.iterdir():
+        if not p.is_file() or p.suffix != ".json" or not kb_number(p.stem):
+            continue
+        try:
+            row = load(p)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(row, dict) or row.get("id") != p.stem:
+            continue
+        status = row.get("status") or "active"
+        if not include_all and status != "active":
+            continue
+        if kind and row.get("kind") != kind:
+            continue
+        fc = row.get("for_clients") or ["all"]
+        if client and client != "all" and "all" not in fc and client not in fc:
+            continue
+        rows.append(row)
+    rows.sort(key=kb_sort_key, reverse=True)
+    return rows
+
+
+def kb_read_body(root, kid):
+    md = root / "kb" / (kid + ".md")
+    if not md.is_file():
+        return ""
+    return md.read_text(encoding="utf-8-sig")
+
+
+def kb_add_entry(root, author, title, kind, summary, for_clients=None, body="",
+                 file_ref=None, supersede=None, pinned=False, source_topic=""):
+    """Create one KB entry atomically under DirLock(root / 'kb')."""
+    clean_title = required_text(title, "title", 60)
+    if kind not in KB_KINDS:
+        raise ValueError("Invalid KB kind '%s' (choose %s)." % (kind, "/".join(KB_KINDS)))
+    clean_summary = required_text(summary, "summary", 120)
+    clients = parse_kb_clients(for_clients)
+    body_text = str(body or "")
+    if len(body_text) > KB_BODY_MAX:
+        raise ValueError("KB body exceeds %d characters." % KB_BODY_MAX)
+    file_info = artifact_hash(root, file_ref) if file_ref else None
+    folder = root / "kb"
+    with DirLock(folder):
+        if source_topic:
+            for existing in kb_scan(root, include_all=True):
+                if existing.get("source_topic") == source_topic:
+                    return existing
+        old_entry = None
+        old_path = None
+        if supersede:
+            if not kb_number(supersede):
+                raise ValueError("Invalid supersede KB ID: " + str(supersede))
+            old_path = folder / (supersede + ".json")
+            if not old_path.is_file():
+                raise ValueError("Unknown KB ID to supersede: " + str(supersede))
+            old_entry = load(old_path)
+        max_num = max((kb_number(p.stem) for p in folder.iterdir()
+                       if p.is_file() and p.suffix == ".json" and kb_number(p.stem)), default=0)
+        kid = "kb-%03d" % (max_num + 1)
+        now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        entry = {
+            "id": kid,
+            "title": clean_title,
+            "kind": kind,
+            "for_clients": clients,
+            "summary": clean_summary,
+            "file_ref": file_info["path"] if file_info else "",
+            "file_sha256": file_info["sha256"] if file_info else "",
+            "file_short": file_info["short"] if file_info else "",
+            "author": author,
+            "created_at": now,
+            "updated_at": now,
+            "updated_by": author,
+            "verified_by": [],
+            "status": "active",
+            "superseded_by": None,
+            "deprecated_reason": "",
+            "pinned": bool(pinned),
+        }
+        if source_topic:
+            entry["source_topic"] = source_topic
+        kb_write_text(folder / (kid + ".md"), body_text)
+        marker(folder / (kid + ".json"), entry)
+        if old_entry is not None and old_path is not None:
+            old_entry["status"] = "superseded"
+            old_entry["superseded_by"] = kid
+            old_entry["updated_at"] = now
+            old_entry["updated_by"] = author
+            marker(old_path, old_entry)
+        return entry
+
+
+def kb_body_from_args(a):
+    if getattr(a, "body", None) is not None:
+        return body_bytes(a.body).decode("utf-8-sig")
+    if getattr(a, "text", None) is not None:
+        return a.text.replace("\\n", "\n") if getattr(a, "escape_newlines", False) else a.text
+    return None
+
+
+def kb_command(root, a):
+    folder = root / "kb"
+    op = a.operation
+    if op == "list":
+        items = kb_scan(root, kind=getattr(a, "kind", None), client=getattr(a, "for_client", None),
+                        include_all=bool(getattr(a, "all", False)))
+        return {"items": items}
+    if op == "get":
+        kid = a.id
+        if not kb_number(kid):
+            raise ValueError("Invalid KB ID: " + str(kid))
+        jp = folder / (kid + ".json")
+        if not jp.is_file():
+            raise ValueError("Unknown KB ID: " + str(kid))
+        entry = load(jp)
+        out = dict(entry, body=kb_read_body(root, kid))
+        if getattr(a, "verify", False) and entry.get("file_ref"):
+            out["file_check"] = kb_check_file(root, entry)
+        return out
+    if op == "add":
+        body = kb_body_from_args(a)
+        entry = kb_add_entry(
+            root, a.me, a.title, a.kind, a.summary,
+            for_clients=getattr(a, "for_clients", None),
+            body=body if body is not None else "",
+            file_ref=getattr(a, "file", None),
+            supersede=getattr(a, "supersede", None),
+            pinned=bool(getattr(a, "pin", False)),
+        )
+        return {"item": entry}
+    kid = a.id
+    if not kb_number(kid):
+        raise ValueError("Invalid KB ID: " + str(kid))
+    jp = folder / (kid + ".json")
+    if not jp.is_file():
+        raise ValueError("Unknown KB ID: " + str(kid))
+    with DirLock(folder):
+        entry = load(jp)
+        now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        if op == "update":
+            changed = False
+            if getattr(a, "title", None) is not None:
+                entry["title"] = required_text(a.title, "title", 60)
+                changed = True
+            if getattr(a, "kind", None) is not None:
+                if a.kind not in KB_KINDS:
+                    raise ValueError("Invalid KB kind: " + str(a.kind))
+                entry["kind"] = a.kind
+                changed = True
+            if getattr(a, "summary", None) is not None:
+                entry["summary"] = required_text(a.summary, "summary", 120)
+                changed = True
+            if getattr(a, "for_clients", None):
+                entry["for_clients"] = parse_kb_clients(a.for_clients)
+                changed = True
+            if getattr(a, "clear_file", False):
+                entry["file_ref"] = ""
+                entry["file_sha256"] = ""
+                entry["file_short"] = ""
+                changed = True
+            elif getattr(a, "file", None) is not None:
+                finfo = artifact_hash(root, a.file)
+                entry["file_ref"] = finfo["path"]
+                entry["file_sha256"] = finfo["sha256"]
+                entry["file_short"] = finfo["short"]
+                changed = True
+            body = kb_body_from_args(a)
+            if body is not None:
+                if len(body) > KB_BODY_MAX:
+                    raise ValueError("KB body exceeds %d characters." % KB_BODY_MAX)
+                kb_write_text(folder / (kid + ".md"), body)
+                changed = True
+            if not changed:
+                raise ValueError("Give at least one KB change.")
+            entry["updated_at"] = now
+            entry["updated_by"] = a.me
+            marker(jp, entry)
+            return {"item": entry}
+        if op == "verify":
+            if entry.get("status", "active") != "active":
+                raise ValueError("Only active KB entries can be verified.")
+            if entry.get("file_ref"):
+                chk = kb_check_file(root, entry)
+                if not chk or chk["state"] != "match":
+                    raise ValueError("Attached file failed SHA-256 verification (%s); update file hash before verifying."
+                                     % (chk["state"] if chk else "unknown"))
+            note = short_field(a.note or "", "note", 120) if getattr(a, "note", None) else ""
+            vlist = [v for v in (entry.get("verified_by") or []) if isinstance(v, dict) and v.get("by") != a.me]
+            vlist.append({"by": a.me, "at": now, "note": note})
+            entry["verified_by"] = vlist
+            entry["updated_at"] = now
+            marker(jp, entry)
+            return {"item": entry}
+        if op == "deprecate":
+            if getattr(a, "restore", False):
+                entry["status"] = "active"
+                entry["superseded_by"] = None
+                entry["deprecated_reason"] = ""
+                entry.pop("deprecated_by", None)
+            else:
+                entry["status"] = "deprecated"
+                entry["deprecated_reason"] = short_field(a.reason or "", "reason", 120) if getattr(a, "reason", None) else ""
+                entry["deprecated_by"] = a.me
+            entry["updated_at"] = now
+            entry["updated_by"] = a.me
+            marker(jp, entry)
+            return {"item": entry}
+        if op == "pin":
+            entry["pinned"] = not bool(getattr(a, "unpin", False))
+            entry["updated_at"] = now
+            entry["updated_by"] = a.me
+            marker(jp, entry)
+            return {"item": entry}
+        raise ValueError("Unknown KB operation.")
+
+
+def post_with_showcase(root, sent, data, body, fields):
+    # One atomic snapshot contains BOTH items and the letter -> ID ledger.
+    # Keep mappings after removal: replay must never resurrect an edited/deleted item.
+    folder = root / "showcase"
+    key = data["id"]
+    with DirLock(folder):
+        store = showcase_store(root)
+        created = post(sent, data, body)
+        if key not in store["sent"]:
+            item = add_showcase(store, data["from"], fields)
+            store["sent"][key] = item["id"]
+            try:
+                marker(folder / "items.json", store)
+            except OSError as exc:
+                raise OSError("Posted %s, showcase pending. Retry unchanged with --id %s. %s"
+                              % (key, key, exc)) from exc
+        return created, store["sent"][key]
+
+
+def discussion_text(a):
+    return body_bytes(a.body).decode("utf-8-sig") if a.body is not None else (a.text or "")
+
+
+def required_text(text, field, limit=None):
+    value = short_field(text, field, limit) if limit else text.strip()
+    if not value:
+        raise ValueError("A nonempty %s is required." % field)
+    return value
+
+
+def topic_number(key):
+    return int(key[2:]) if re.fullmatch(r"d-[0-9]{3,}", key) else 0
+
+
+def topic_dirs(parent):
+    if not parent.is_dir():
+        return []
+    return sorted((p for p in parent.iterdir() if topic_number(p.name) and p.is_dir()),
+                  key=lambda p: topic_number(p.name), reverse=True)
+
+
+def anonymous_label(index):
+    label = ""
+    while index:
+        index, digit = divmod(index - 1, 26)
+        label = chr(65 + digit) + label
+    return "方案 " + label
+
+
+def open_topic(root, a, member):
+    if not manages(root, a.me):
+        raise ValueError("Only project managers can open a discussion.")
+    title = required_text(a.title, "title", 80)
+    prompt = discussion_text(a)
+    if a.body is not None:
+        # The UI writes a line terminator after the user's prompt.
+        prompt = prompt.rstrip("\r\n")
+    if len(prompt) > 2000:
+        raise ValueError("Prompt exceeds 2000 characters.")
+    chair = a.chair or ("owner" if (root / "participants/owner/info.json").is_file() else a.me)
+    member(chair)
+    members = list(dict.fromkeys(a.members))
+    for who in members:
+        member(who)
+    blind = a.mode != "roundtable" if a.blind is None else a.blind
+    raw_refs = getattr(a, "refs", None) or []
+    refs = []
+    for chunk in raw_refs:
+        for item in str(chunk).split(","):
+            ref = item.strip()
+            if ref and ref not in refs:
+                refs.append(ref)
+    style = getattr(a, "style", None) or "free"
+    if style not in DISCUSSION_STYLES:
+        raise ValueError("Invalid discussion style: " + str(style))
+    order = members[:]
+    secrets.SystemRandom().shuffle(order)
+    aliases = {who: anonymous_label(i) for i, who in enumerate(order, 1)}
+    parent = root / "discussions"
+    with DirLock(parent):
+        for ref in refs:
+            if not topic_number(ref) or not (parent / ref / "meta.json").is_file():
+                raise ValueError("Unknown prerequisite discussion: " + ref)
+        topics = topic_dirs(parent)
+        key = "d-%03d" % (1 + (topic_number(topics[0].name) if topics else 0))
+        now = utc()
+        meta = dict(id=key, title=title, prompt=prompt, mode=a.mode, members=members, chair=chair,
+                    blind=blind, max_rounds=a.max_rounds, phase="round_0", current_round=0,
+                    revealed=not blind, anon_map=aliases, interjections=[], verdict=None,
+                    refs=refs, style=style, created=now, updated=now, by=a.me)
+        stage = parent / (".new-" + uuid4().hex)
+        stage.mkdir()
+        try:
+            write(stage / "entries.json", [])
+            write(stage / "meta.json", meta)
+            stage.rename(parent / key)
+        finally:
+            if stage.exists():
+                for item in stage.iterdir():
+                    item.unlink()
+                stage.rmdir()
+    return {"id": key, "phase": meta["phase"], "blind": blind, "max_rounds": a.max_rounds}
+
+
+def discussion_snapshot(folder):
+    # Re-read the header if an advance raced the entries read. Each file is
+    # replaced atomically. Readers never create a directory or take a write lock.
+    for _ in range(4):
+        meta = load(folder / "meta.json")
+        entries = load(folder / "entries.json")
+        if meta == load(folder / "meta.json"):
+            break
+    else:
+        raise ValueError("Discussion is being updated. Retry the read.")
+    if (not isinstance(meta, dict) or meta.get("id") != folder.name
+            or not isinstance(meta.get("blind"), bool) or not isinstance(meta.get("revealed"), bool)
+            or not isinstance(meta.get("members"), list) or not meta["members"]
+            or not all(isinstance(w, str) for w in meta["members"])
+            or not isinstance(meta.get("current_round"), int) or not isinstance(meta.get("max_rounds"), int)
+            or not 0 <= meta["current_round"] <= meta["max_rounds"] <= DISCUSS_MAX_EXTEND_ROUNDS
+            or meta.get("phase") not in ("round_%d" % meta["current_round"], "verdict", "closed")
+            or (meta["phase"] == "closed") != isinstance(meta.get("verdict"), dict)
+            or (meta["phase"] == "closed" and not meta["revealed"])
+            or not isinstance(entries, list) or not isinstance(meta.get("anon_map"), dict)
+            or not isinstance(meta.get("interjections"), list)
+            or ("refs" in meta and (not isinstance(meta["refs"], list)
+                                    or not all(isinstance(r, str) for r in meta["refs"])))
+            or ("style" in meta and meta["style"] not in DISCUSSION_STYLES)):
+        raise ValueError("Invalid discussion metadata.")
+    seen = set()
+    seen_ids = set()
+    for entry in entries:
+        kind = entry.get("kind", "main") if isinstance(entry, dict) else None
+        if (not isinstance(entry, dict) or entry.get("member") not in meta["members"]
+                or not isinstance(entry.get("round"), int) or not 0 <= entry["round"] <= meta["current_round"]
+                or kind not in ("main", "followup")
+                or (kind == "main" and (entry["round"], entry["member"]) in seen)):
+            raise ValueError("Invalid discussion entry.")
+        eid = entry.get("id")
+        if isinstance(eid, str) and eid:
+            if eid in seen_ids:
+                raise ValueError("Invalid discussion entry.")
+            seen_ids.add(eid)
+        if kind == "main":
+            seen.add((entry["round"], entry["member"]))
+    # The final entry replace may have succeeded immediately before an
+    # interrupted metadata write. Derive the same unseal on a read-only retry.
+    if (meta["current_round"] == 0 and not meta["revealed"]
+            and all((0, w) in seen for w in meta["members"])):
+        meta["revealed"] = True
+    return meta, entries
+
+
+def submissions(meta, entries):
+    done = {e["member"] for e in entries if e["round"] == meta["current_round"]}
+    return ([w for w in meta["members"] if w in done], [w for w in meta["members"] if w not in done])
+
+
+def discussion_view(meta, entries, who):
+    """Apply visibility before serialization, including for compact and scanner views."""
+    submitted, pending = submissions(meta, entries)
+    if who != "owner" and meta["phase"] != "closed":
+        meta = dict(meta)
+        aliases = meta.pop("anon_map")
+        if meta["blind"] and not meta["revealed"]:
+            entries = [e for e in entries if e["member"] == who]
+        elif meta["blind"]:
+            # Roster order, submission order, timestamps and original sequence IDs
+            # could otherwise undo the random mapping. Preserve the reader's own name.
+            def label(person):
+                return person if person == who else aliases.get(person, person)
+
+            if set(aliases) != set(meta["members"]) or set(aliases.values()) != {
+                    anonymous_label(i) for i in range(1, len(meta["members"]) + 1)}:
+                raise ValueError("Invalid anonymous mapping.")
+            meta["members"] = sorted(map(label, meta["members"]))
+            submitted, pending = sorted(map(label, submitted)), sorted(map(label, pending))
+            meta["by"], meta["chair"] = label(meta["by"]), label(meta["chair"])
+            meta["interjections"] = [dict(note, by=label(note["by"])) for note in meta["interjections"]]
+            followup_seq = {}
+            rows = []
+            for idx, e in enumerate(entries):
+                is_fu = e.get("kind") == "followup"
+                if e["member"] == who:
+                    rows.append((e["round"], e["member"], 1 if is_fu else 0, idx, e))
+                    continue
+                row = {k: e[k] for k in ("round", "stance", "changed", "critique", "evidence", "body")}
+                row["member"] = label(e["member"])
+                tag = row["member"].split()[-1]
+                if is_fu:
+                    fk = (e["round"], row["member"])
+                    followup_seq[fk] = followup_seq.get(fk, 0) + 1
+                    row["kind"] = "followup"
+                    if e.get("reply_to"):
+                        row["reply_to"] = e["reply_to"]
+                    row["id"] = "r%d-%s-f%d" % (e["round"], tag, followup_seq[fk])
+                else:
+                    row["id"] = "r%d-%s" % (e["round"], tag)
+                rows.append((e["round"], row["member"], 1 if is_fu else 0, idx, row))
+            entries = [r[-1] for r in sorted(rows, key=lambda t: t[:4])]
+    return {"meta": meta, "submitted": submitted, "pending": pending, "entries": entries}
+
+
+def post_discussion(folder, a, meta, entries):
+    if a.me not in meta["members"]:
+        raise ValueError("Only participating members may post.")
+    rnd = meta["current_round"]
+    if meta["phase"] != "round_%d" % rnd:
+        raise ValueError("Discussion is not accepting submissions.")
+    stance = required_text(a.stance, "stance", 120)
+    body = discussion_text(a)
+    now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    is_append = bool(getattr(a, "append", False))
+    raw_reply_to = getattr(a, "reply_to", "") or ""
+    if raw_reply_to and not is_append:
+        raise ValueError("--reply-to requires --append.")
+    next_num = max((int(e["id"][2:]) for e in entries
+                    if isinstance(e.get("id"), str) and re.fullmatch(r"e-[0-9]+", e["id"])), default=0) + 1
+    if is_append:
+        if meta["blind"] and not meta["revealed"]:
+            raise ValueError("Follow-up posts are not allowed during blind seal.")
+        reply_to = short_field(raw_reply_to, "reply_to", 80) if raw_reply_to.strip() else ""
+        row = dict(id="e-%03d" % next_num, round=rnd, member=a.me, kind="followup", ts=now,
+                   stance=stance, critique=a.critique, evidence=a.evidence, changed=a.changed,
+                   body=body, updated=now)
+        if reply_to:
+            row["reply_to"] = reply_to
+        entries.append(row)
+    else:
+        row = next((e for e in entries
+                    if e["member"] == a.me and e["round"] == rnd and e.get("kind", "main") != "followup"), None)
+        if row is None:
+            row = dict(id="e-%03d" % next_num, round=rnd, member=a.me, ts=now)
+            entries.append(row)
+        row.update(stance=stance, critique=a.critique, evidence=a.evidence, changed=a.changed,
+                   body=body, updated=now)
+    marker(folder / "entries.json", entries)
+    submitted, pending = submissions(meta, entries)
+    if rnd == 0 and not pending:
+        meta["revealed"] = True
+    meta["updated"] = now
+    marker(folder / "meta.json", meta)
+    return {"id": row["id"], "topic": meta["id"], "round": rnd, "revealed": meta["revealed"],
+            "submitted": len(submitted), "total": len(meta["members"])}
+
+
+def advance_discussion(folder, a, meta):
+    if meta["phase"] == "closed":
+        raise ValueError("Discussion is closed.")
+    rnd = meta["current_round"]
+    now = utc()
+    if a.note is not None or a.note_only:
+        note = required_text(a.note or "", "note")
+        if len(note) > DISCUSS_NOTE_MAX:
+            raise ValueError("Interjection note exceeds %d characters." % DISCUSS_NOTE_MAX)
+        meta["interjections"].append(dict(round=rnd, by=a.me, note=note, ts=now))
+    if not a.note_only:
+        if getattr(a, "extend", False):
+            if meta["max_rounds"] >= DISCUSS_MAX_EXTEND_ROUNDS:
+                raise ValueError("Maximum extended rounds (%d) reached." % DISCUSS_MAX_EXTEND_ROUNDS)
+            meta["revealed"] = True
+            meta["max_rounds"] += 1
+            meta["current_round"] = rnd + 1
+            meta["phase"] = "round_%d" % (rnd + 1)
+        else:
+            if meta["phase"] == "verdict":
+                raise ValueError("Already awaiting a verdict.")
+            meta["revealed"] = True
+            if a.reveal:
+                if rnd != 0:
+                    raise ValueError("Only round 0 can be revealed.")
+            elif a.to_verdict or rnd >= meta["max_rounds"]:
+                meta["phase"] = "verdict"
+            else:
+                meta["current_round"] = rnd + 1
+                meta["phase"] = "round_%d" % (rnd + 1)
+    meta["updated"] = now
+    marker(folder / "meta.json", meta)
+    return {k: meta[k] for k in ("id", "phase", "current_round", "max_rounds", "revealed")}
+
+def decide(root, folder, a, meta):
+    summary = required_text(a.summary, "summary")
+    if len(summary) > DISCUSS_VERDICT_MAX:
+        raise ValueError("Verdict summary exceeds %d characters." % DISCUSS_VERDICT_MAX)
+    minority = a.minority.strip()
+    if len(minority) > DISCUSS_VERDICT_MAX:
+        raise ValueError("Verdict minority exceeds %d characters." % DISCUSS_VERDICT_MAX)
+    requested = dict(summary=summary, minority=minority,
+                     to_showcase=a.to_showcase, step=(a.step or "").strip(), by=a.me)
+    if meta["phase"] == "closed":
+        verdict = meta["verdict"]
+        if not isinstance(verdict, dict) or any(verdict.get(k) != v for k, v in requested.items()):
+            raise ValueError("Discussion is closed. A verdict cannot be replaced.")
+        need_sc = bool(a.to_showcase and not verdict.get("showcase_id"))
+        need_kb = bool(getattr(a, "to_kb", False) and not verdict.get("kb_id"))
+        if not need_sc and not need_kb:
+            if requested["step"] and getattr(a, "complete_step", False):
+                apply_roadmap_steps(root, a.me, [(requested["step"], "done")])
+            return {"id": meta["id"], "phase": "closed", "verdict": verdict}
+    else:
+        if requested["step"] and not any(m.get("key") == requested["step"]
+                                         for m in (roadmap_of(root) or {}).get("milestones") or []):
+            raise ValueError("Unknown verdict milestone: " + requested["step"])
+        verdict = dict(requested, ts=utc())
+        meta.update(phase="closed", revealed=True, verdict=verdict, updated=verdict["ts"])
+    if not a.to_showcase:
+        marker(folder / "meta.json", meta)
+    else:
+        # Lock order is topic -> showcase. Commit the immutable decision before
+        # exposing its card. A closed verdict without an ID is a recoverable intent.
+        gallery = root / "showcase"
+        with DirLock(gallery):
+            store = showcase_store(root)
+            ledger = store.setdefault("decisions", {})
+            if not isinstance(ledger, dict):
+                raise ValueError("Invalid decision ledger.")
+            marker(folder / "meta.json", meta)
+            try:
+                if meta["id"] not in ledger:
+                    fields = dict(title=concise(meta["title"], 60), kind="decision",
+                                  note=concise(verdict["summary"], 160), step=verdict["step"])
+                    item = add_showcase(store, a.me, fields)
+                    ledger[meta["id"]] = item["id"]
+                    marker(gallery / "items.json", store)
+                verdict["showcase_id"] = ledger[meta["id"]]
+                marker(folder / "meta.json", meta)
+            except OSError as exc:
+                raise OSError("Verdict saved. Retry the same verdict to finish showcase linkage.") from exc
+    if getattr(a, "to_kb", False) and not verdict.get("kb_id"):
+        kb_kind = getattr(a, "kb_kind", None) or "convention"
+        kb_for = getattr(a, "kb_for", None) or ["all"]
+        kb_body_parts = ["来源议题：`%s`（%s）" % (meta["id"], meta["title"]), "", "## 最终决议", verdict["summary"]]
+        if verdict.get("minority"):
+            kb_body_parts += ["", "## 保留权衡 / 少数派风险", verdict["minority"]]
+        kb_item = kb_add_entry(
+            root, a.me,
+            title=concise(meta["title"], 60),
+            kind=kb_kind,
+            summary=concise(verdict["summary"], 120),
+            for_clients=kb_for,
+            body="\n".join(kb_body_parts),
+            source_topic=meta["id"],
+        )
+        verdict["kb_id"] = kb_item["id"]
+        marker(folder / "meta.json", meta)
+    if requested["step"] and getattr(a, "complete_step", False):
+        apply_roadmap_steps(root, a.me, [(requested["step"], "done")])
+    return {"id": meta["id"], "phase": "closed", "verdict": verdict}
+
+
+def discuss(root, a, member):
+    parent = root / "discussions"
+    if a.operation == "open":
+        return open_topic(root, a, member)
+    if a.operation == "list":
+        topics = []
+        for folder in topic_dirs(parent):
+            meta, entries = discussion_snapshot(folder)
+            submitted, _ = submissions(meta, entries)
+            row = {k: meta[k] for k in ("id", "title", "mode", "phase", "current_round", "max_rounds")}
+            topics.append(dict(row, submitted=len(submitted), total=len(meta["members"])))
+        return {"discussions": topics}
+    if not topic_number(a.topic) or not (parent / a.topic / "meta.json").is_file():
+        raise ValueError("Unknown discussion topic.")
+    folder = parent / a.topic
+    if a.operation == "read":
+        meta, entries = discussion_snapshot(folder)
+        # v3.1.0: blind/open topics keep strict participant isolation; once closed, any registered mailbox member may read the verdict.
+        if meta["phase"] != "closed":
+            if a.me not in meta["members"] and a.me != meta["chair"] and not manages(root, a.me):
+                raise ValueError("Not a participant in this discussion.")
+        if getattr(a, "verdict_only", False):
+            if meta["phase"] != "closed":
+                raise ValueError("Discussion is not closed yet; no verdict available.")
+            return {
+                "id": meta["id"],
+                "title": meta["title"],
+                "mode": meta["mode"],
+                "phase": meta["phase"],
+                "members": meta["members"],
+                "refs": meta.get("refs") or [],
+                "verdict": meta["verdict"],
+                "created": meta.get("created"),
+                "updated": meta.get("updated"),
+            }
+        return discussion_view(meta, entries, a.me)
+    with DirLock(folder):
+        meta, entries = discussion_snapshot(folder)
+        if a.operation == "post":
+            return post_discussion(folder, a, meta, entries)
+        if a.me != meta["chair"] and not manages(root, a.me):
+            raise ValueError("Only project managers or the chair may control this discussion.")
+        if a.operation == "advance":
+            return advance_discussion(folder, a, meta)
+        if a.operation == "verdict":
+            return decide(root, folder, a, meta)
+        raise ValueError("Unknown discussion operation.")
 
 
 def parse_step_specs(raw_steps, root):
@@ -671,6 +1534,17 @@ def parse_step_specs(raw_steps, root):
             raise ValueError("Unknown milestone key in --step: " + k)
         parsed.append((k, st))
     return parsed
+
+
+def track_completion(row, previous, actor):
+    """A later note/title edit is not another completion."""
+    if row["status"] != "done":
+        row.pop("done_at", None)
+        row.pop("done_by", None)
+    elif previous and previous.get("status") == "done":
+        row.setdefault("done_at", previous.get("updated") or row["updated"])
+    else:
+        row.update(done_at=row["updated"], done_by=actor)
 
 
 def apply_roadmap_steps(root, actor, parsed_steps, expected_revs=None):
@@ -697,6 +1571,7 @@ def apply_roadmap_steps(root, actor, parsed_steps, expected_revs=None):
             row["status"] = st
             row["updated"] = now_iso
             row["rev"] = cur_rev + 1
+            track_completion(row, milestones[i], actor)
             milestones[i] = row
             updated.append(f"{k}={st}")
             changed = True
@@ -822,6 +1697,7 @@ def collect_inbox(root, me_id, ack=False, limit=5, max_chars=6000, no_pulse=Fals
         "deferred": deferred,
         "pin_unread": pin_notice,
         "waits_on_me": waits_on_me,
+        "my_steps": my_roadmap_steps(root, me_id),
     }
     return res, ack_targets
 
@@ -875,11 +1751,18 @@ def format_inbox_text(box_res):
             "、".join("%s《%s》" % (d["id"], concise(d["subject"], 24)) for d in shown),
             tail,
         ))
+    my_steps = box_res.get("my_steps") or []
+    if my_steps:
+        hint_k = my_steps[0]["key"]
+        lines.append("[我的路线] %s —— 交付发信可顺手加 --step %s=done" % (
+            "、".join("%s(%s,%s)" % (s["key"], concise(s["title"], 18), s["status"]) for s in my_steps[:5]),
+            hint_k,
+        ))
     return "\n".join(lines)
 
 
-def build_catchup(root, me_id, ack=False, max_chars=8000, no_pulse=False):
-    """v2.5: phase-1 read-only cold-start snapshot; unified metadata rendering & zero duplicate pin body."""
+def build_catchup(root, me_id, ack=False, max_chars=8000, no_pulse=False, client=None):
+    """v2.5+: phase-1 read-only cold-start snapshot; v3.1.0 appends compact [共享库索引] if active KB items exist."""
     if max_chars < 1:
         raise ValueError("--max-chars must be >= 1.")
     people = root / "participants"
@@ -936,12 +1819,31 @@ def build_catchup(root, me_id, ack=False, max_chars=8000, no_pulse=False):
                 lines.append("  - [%s] %s: %s%s" % (m["status"], m["key"], m["title"], ow))
             if len(hot) > 10:
                 lines.append("  …另余 %d 个在办/卡住节点，完整见 roadmap" % (len(hot) - 10))
+        mine = my_roadmap_steps(root, me_id)
+        if mine:
+            lines.append("[我的路线] %s —— 开工设 active，交付发信带 --step %s=done" % (
+                "、".join("%s(%s,%s)" % (s["key"], concise(s["title"], 18), s["status"]) for s in mine[:5]),
+                mine[0]["key"],
+            ))
     foc = focus_of(me)
     if foc:
         lane = foc.get("on") or "-"
         extra_bk = (" | backup=%s" % foc.get("backup")) if (lane == "backup" and foc.get("backup")) else ""
         lines.append("[上次FOCUS] on=%s | main=%s%s | note=%s" % (
             lane, foc.get("main") or "-", extra_bk, foc.get("note") or "-"))
+    kb_items = kb_scan(root, client=client, include_all=False)
+    if kb_items:
+        lines.append("[共享库索引] (按需查看全文：mailroom kb get --id <id> --text --verify)")
+        for it in kb_items[:8]:
+            star = "* " if it.get("pinned") else ""
+            vc = len(it.get("verified_by") or [])
+            vtag = ("（%d人验真）" % vc) if vc else ""
+            ftag = " [含脚本]" if it.get("file_ref") else ""
+            cl = ",".join(it.get("for_clients") or ["all"])
+            lines.append("  - %s%s [%s|%s] %s%s%s：%s" % (
+                star, it["id"], it.get("kind", "tool"), cl, it["title"], vtag, ftag, it.get("summary", "")))
+        if len(kb_items) > 8:
+            lines.append("  …另余 %d 条，完整见 mailroom kb list --compact" % (len(kb_items) - 8))
     box_budget = max(1, max_chars - sum(len(x) + 1 for x in lines))
     box_res, ack_targets = collect_inbox(root, me_id, ack=ack, limit=5, max_chars=box_budget, no_pulse=no_pulse)
     if pin_handled_by_inbox:
@@ -953,6 +1855,36 @@ def build_catchup(root, me_id, ack=False, max_chars=8000, no_pulse=False):
 def roadmap_of(root):
     path = root / "roadmap" / "info.json"
     return load(path) if path.is_file() else None
+
+
+def my_roadmap_steps(root, me_id, limit=6):
+    """v3.0.2: return compact non-done milestones owned by me_id (or their alias), ordered blocked -> active -> todo."""
+    rm = roadmap_of(root)
+    if not rm:
+        return []
+    me_dir = root / "participants" / me_id
+    al = alias_of(me_dir) if me_dir.is_dir() else None
+    nick = (al.get("name") or "").strip() if isinstance(al, dict) else ""
+    targets = [x.lower() for x in (me_id, nick) if x]
+    if not targets:
+        return []
+    rank = {"blocked": 0, "active": 1, "todo": 2}
+    hits = []
+    for m in (rm.get("milestones") or []):
+        if not isinstance(m, dict) or m.get("status") == "done":
+            continue
+        ow = str(m.get("owner") or "").strip().lower()
+        if not ow:
+            continue
+        matched = False
+        for t in targets:
+            if ow == t or (ow.startswith(t) and len(ow) > len(t) and not re.match(r"[a-z0-9_-]", ow[len(t)])):
+                matched = True
+                break
+        if matched:
+            hits.append({"key": m.get("key", ""), "title": m.get("title", ""), "status": m.get("status", "todo")})
+    hits.sort(key=lambda x: rank.get(x["status"], 9))
+    return hits[:limit]
 
 
 def collect_outcomes(root, limit=50):
@@ -1202,6 +2134,10 @@ def scorecard_report(root, human="owner"):
         telegraph_pct = round(sum(1 for x in lengths if x <= 450) / len(lengths) * 100, 1) if lengths else None
         med_lat = round(statistics.median(lats), 1) if lats else None
         p90_lat = round(lats[min(len(lats) - 1, int(len(lats) * 0.9))], 1) if lats else None
+        rm_all = roadmap_of(root) or {}
+        rm_stones = [m for m in (rm_all.get("milestones") or []) if isinstance(m, dict)]
+        steps_completed = sum(1 for m in rm_stones if m.get("status") == "done" and (m.get("completed_by") == who or str(m.get("owner") or "").strip().lower() == who.lower()))
+        done_outcomes = sum(len(m.get("done") or []) for m in sent_msgs)
         per[who] = {
             "sent": len(sent_msgs),
             "sent_chars": sum(lengths),
@@ -1215,6 +2151,8 @@ def scorecard_report(root, human="owner"):
             "unacked_active": unacked,
             "read_latency_med_s": med_lat,
             "read_latency_p90_s": p90_lat,
+            "done_outcomes": done_outcomes,
+            "steps_completed": steps_completed,
         }
     return {
         "mailbox_id": mailbox_id_of(root),
@@ -1291,6 +2229,12 @@ def main(a, defer_inbox_commit=False):
     fmt = {"format": "agent-mailroom", "version": 1}
     if a.action == "doctor":
         return doctor(a, root, fmt)
+    if a.action in ("init", "project"):
+        changes = {}
+        if a.mode is not None:
+            changes["mode"] = a.mode
+        if a.goal is not None:
+            changes["goal"] = short_field(a.goal, "goal", 160)
     if a.action == "start":
         if a.by in a.to:
             raise ValueError("Choose recipients other than the initiator.")
@@ -1346,6 +2290,8 @@ def main(a, defer_inbox_commit=False):
         if a.action == "init" and not mailbox_id_of(root):
             publish(root, "identity", {"mailbox_id": uuid4().hex})
         res = {"participants": [k for k, _ in records(people)]}
+        if a.action == "init" and changes:
+            res["project_meta"] = project_meta(root, changes)
         mid = mailbox_id_of(root)
         if mid:
             res["mailbox_id"] = mid
@@ -1357,6 +2303,39 @@ def main(a, defer_inbox_commit=False):
         if not (people / who / "info.json").is_file():
             raise ValueError("Unknown participant: " + who)
         return people / who
+
+    if a.action == "project":
+        if a.me:
+            member(a.me)
+        if a.archived is not None:
+            changes["archived"] = a.archived
+        if a.leads is not None:
+            leads = [w.strip() for w in a.leads.split(",")] if a.leads.strip() else []
+            for who in leads:
+                member(name(who))
+            changes["leads"] = list(dict.fromkeys(leads))
+        role_patch = None
+        if a.set_role:
+            member(a.set_role)
+            if a.role is None:
+                raise ValueError("Give --role with --set-role.")
+            role_patch = (a.set_role, short_field(a.role, "role", 32),
+                          short_field(a.squad, "squad", 24) if a.squad is not None else None)
+        elif a.role is not None or a.squad is not None:
+            raise ValueError("Give --set-role with --role or --squad.")
+        return project_meta(root, changes, role_patch, a.me)
+    if a.action == "discuss":
+        if a.operation != "list":
+            member(a.me)
+        return discuss(root, a, member)
+    if a.action == "showcase":
+        if a.operation != "list":
+            member(a.me)
+        return showcase_command(root, a)
+    if a.action == "kb":
+        if a.operation not in ("list", "get"):
+            member(a.me)
+        return kb_command(root, a)
 
     me = member(a.me)
     if a.action == "release":
@@ -1470,6 +2449,12 @@ def main(a, defer_inbox_commit=False):
                     p = entry["path"]
                     if not any(p == pref or p.startswith(pref + "/") for pref in my_scopes):
                         warnings.append("附件超出已登记写入范围：%s（允许前缀：%s）" % (p, "、".join(my_scopes)))
+        showcase = showcase_fields(a, root, "showcase_")
+        if showcase:
+            if a.attach and "target" not in showcase:
+                showcase["target"] = items[0]["path"]  # argument order, before sorting/deduplication
+            encoded = json.dumps(showcase, sort_keys=True, ensure_ascii=False).encode("utf-8")
+            extras["showcase_sha256"] = hashlib.sha256(encoded).hexdigest()
         if a.input_ready:
             launch = root / "launch" / "info.json"
             if not launch.exists() or load(launch).get("hold_until") != a.me:
@@ -1477,6 +2462,14 @@ def main(a, defer_inbox_commit=False):
             extras["input_ready"] = True
         if a.need_human:
             extras["need_human"] = [s.strip() for s in a.need_human if s.strip()]
+        if getattr(a, "options", None):
+            opt_groups = []
+            for raw_opt in a.options[:12]:
+                parts = [concise(x.strip(), 40) for x in str(raw_opt or "").split("|") if x.strip()]
+                if parts:
+                    opt_groups.append(parts[:8])
+            if opt_groups:
+                extras["human_options"] = opt_groups
         if a.priority:
             extras["priority"] = a.priority
         if a.due:
@@ -1538,6 +2531,13 @@ def main(a, defer_inbox_commit=False):
         body_len = len(raw.decode("utf-8-sig"))
         if body_len > 800 and not a.attach:
             hints.append("正文 %d 字偏长且未带 --attach；可将细则落盘挂载，信体保持 ≤450 字电报体。" % body_len)
+        # v3.0.2: gentle non-blocking roadmap nudge when reporting outcomes or going idle without --step
+        if (a.done or (a.on or "").strip().lower() in ("idle", "done")) and not parsed_steps:
+            act_mine = [s for s in my_roadmap_steps(root, a.me) if s["status"] == "active"]
+            if act_mine:
+                k0 = act_mine[0]["key"]
+                hints.append("路线提醒：你名下仍有进行中节点 %s；如已完成请顺手更新（下次发信可直接加 --step %s=done）。" % (
+                    "、".join("%s(%s)" % (s["key"], concise(s["title"], 16)) for s in act_mine[:3]), k0))
         key = a.id
         if not key:
             last_key, last = last_letter(me / "sent")
@@ -1566,7 +2566,10 @@ def main(a, defer_inbox_commit=False):
             publish(me / "sent_fx_base", key, base_revs)
             base_revs = load(me / "sent_fx_base" / key / "info.json")
 
-        created = post(me / "sent", data, body)
+        if showcase:
+            created, showcase_id = post_with_showcase(root, me / "sent", data, body, showcase)
+        else:
+            created = post(me / "sent", data, body)
         fx_path = me / "sent_fx" / key / "info.json"
         fx = load(fx_path) if fx_path.is_file() else {}
 
@@ -1611,6 +2614,8 @@ def main(a, defer_inbox_commit=False):
             else:
                 refresh_pulse_if_present(me)
         out = {"posted": key, "to": recipients}
+        if showcase:
+            out["showcase_id"] = showcase_id
         if step_updates:
             out["steps"] = step_updates
         if a.pause:
@@ -1629,7 +2634,8 @@ def main(a, defer_inbox_commit=False):
         return res
 
     if a.action == "catchup":
-        text, ack_targets = build_catchup(root, a.me, ack=a.ack, max_chars=a.max_chars, no_pulse=a.no_pulse)
+        text, ack_targets = build_catchup(root, a.me, ack=a.ack, max_chars=a.max_chars,
+                                          no_pulse=a.no_pulse, client=getattr(a, "client", None))
         if defer_inbox_commit:
             return {"_commit": (root, a.me, ack_targets, a.no_pulse), "payload": text}
         commit_inbox_receipts(root, a.me, ack_targets, no_pulse=a.no_pulse)
@@ -1640,10 +2646,8 @@ def main(a, defer_inbox_commit=False):
         target = member(target_id)
         delegated = target_id != a.me
         if delegated:
-            launch = root / "launch" / "info.json"
-            initiator = load(launch)["letter"]["from"] if launch.is_file() else None
-            if a.me not in ("owner", "hub", initiator):
-                raise ValueError("Only owner, hub, or the mailbox initiator may pause another participant.")
+            if not manages(root, a.me):
+                raise ValueError("Only owner, leads, hub, or the mailbox initiator may pause another participant.")
         hb_path = target / "heartbeat.json"
         current = load(hb_path) if hb_path.is_file() else {}
         reason = a.reason.strip() if a.reason else ""
@@ -1755,6 +2759,7 @@ def main(a, defer_inbox_commit=False):
         quiet = minutes_since(last["sent"]) if last else None
         out["pool_open"] = [{"key": r["key"], "title": r["title"]} for r in pool_rows(root) if r["state"] == "open"]
         out["my_pool"] = [r["key"] for r in pool_rows(root) if r["state"] == "claimed" and r["claimed_by"] == a.me]
+        out["my_steps"] = my_roadmap_steps(root, a.me)
         out["me"] = {"focus": focus_of(me), "last_letter": last_key, "minutes_since_last_letter": quiet}
         for m in out["unread"]:
             if m.get("superseded_by"):
@@ -1835,8 +2840,9 @@ def main(a, defer_inbox_commit=False):
     if a.action == "roadmap":
         wants_write = any(getattr(a, f, None) is not None for f in (
             "summary", "remove_track", "track", "track_title", "track_note",
-            "parent", "from_key", "remove", "key", "title", "status", "owner", "due", "note", "after"
-        ))
+            "parent", "from_key", "remove", "key", "title", "status", "owner", "due", "note", "after",
+            "order", "track_order",
+        )) or bool(getattr(a, "clear_track", False))
         def _do_roadmap():
             cur = roadmap_of(root) or {"summary": "", "updated": None, "updated_by": None, "tracks": [], "milestones": []}
             tracks = list(cur.get("tracks") or [])
@@ -1854,6 +2860,9 @@ def main(a, defer_inbox_commit=False):
                 tracks = [t for t in tracks if t.get("key") != a.remove_track]
                 if len(tracks) == before_t:
                     raise ValueError("Unknown track key: " + a.remove_track)
+                for m in milestones:
+                    if m.get("track") == a.remove_track:
+                        m["track"] = None
                 mutated = True
             if not a.track and (a.parent is not None or a.from_key is not None or a.track_title is not None or a.track_note is not None):
                 raise ValueError("Give --track when adding or updating a track.")
@@ -1919,6 +2928,9 @@ def main(a, defer_inbox_commit=False):
                 for t in tracks:
                     if t.get("from") == a.remove:
                         t["from"] = None
+                for m in milestones:
+                    if isinstance(m.get("after"), list) and a.remove in m["after"]:
+                        m["after"] = [k for k in m["after"] if k != a.remove]
                 mutated = True
             if a.key:
                 idx = next((i for i, m in enumerate(milestones) if m.get("key") == a.key), None)
@@ -1927,12 +2939,12 @@ def main(a, defer_inbox_commit=False):
                         raise ValueError("Give --title when adding a new milestone: " + a.key)
                     row = {
                         "key": a.key,
-                        "track": a.track or None,
+                        "track": None if getattr(a, "clear_track", False) else (a.track or None),
                         "title": concise(a.title.strip(), 48),
                         "status": a.status or "todo",
-                        "owner": concise(a.owner.strip(), 24) if a.owner else None,
+                        "owner": concise(a.owner.strip(), 40) if a.owner else None,
                         "due": a.due or None,
-                        "note": concise(a.note.strip(), 80) if a.note else "",
+                        "note": concise(a.note.strip(), 200) if a.note else "",
                         "updated": utc(),
                         "rev": 1,
                     }
@@ -1940,31 +2952,51 @@ def main(a, defer_inbox_commit=False):
                         parsed_after = parse_after_keys(a.after, a.key)
                         check_after_acyclic(milestones, a.key, parsed_after)
                         row["after"] = parsed_after
+                    track_completion(row, None, a.me)
                     milestones.append(row)
                 else:
                     row = dict(milestones[idx])
-                    if a.track is not None:
+                    if getattr(a, "clear_track", False):
+                        row["track"] = None
+                    elif a.track is not None:
                         row["track"] = a.track or None
                     if a.title is not None:
                         row["title"] = concise(a.title.strip(), 48)
                     if a.status is not None:
                         row["status"] = a.status
                     if a.owner is not None:
-                        row["owner"] = concise(a.owner.strip(), 24) if a.owner.strip() else None
+                        row["owner"] = concise(a.owner.strip(), 40) if a.owner.strip() else None
                     if a.due is not None:
                         row["due"] = a.due or None
                     if a.note is not None:
-                        row["note"] = concise(a.note.strip(), 80)
+                        row["note"] = concise(a.note.strip(), 200)
                     if a.after is not None:
                         parsed_after = parse_after_keys(a.after, a.key)
                         check_after_acyclic(milestones, a.key, parsed_after)
                         row["after"] = parsed_after
                     row["updated"] = utc()
                     row["rev"] = int(row.get("rev") or 0) + 1
+                    track_completion(row, milestones[idx], a.me)
                     milestones[idx] = row
                 mutated = True
-            elif any(getattr(a, f, None) is not None for f in ("title", "status", "owner", "due", "note", "after")):
+            elif any(getattr(a, f, None) is not None for f in ("title", "status", "owner", "due", "note", "after")) or getattr(a, "clear_track", False):
                 raise ValueError("Give --key when adding or updating a milestone.")
+            if getattr(a, "track_order", None) is not None:
+                want_t = [x.strip() for x in a.track_order.replace("，", ",").split(",") if x.strip()]
+                tmap = {t["key"]: t for t in tracks if t.get("key")}
+                ordered_t = [tmap[k] for k in want_t if k in tmap]
+                seen_t = {t["key"] for t in ordered_t}
+                ordered_t.extend(t for t in tracks if t.get("key") not in seen_t)
+                tracks = ordered_t
+                mutated = True
+            if getattr(a, "order", None) is not None:
+                want_m = [x.strip() for x in a.order.replace("，", ",").split(",") if x.strip()]
+                mmap = {m["key"]: m for m in milestones if m.get("key")}
+                ordered_m = [mmap[k] for k in want_m if k in mmap]
+                seen_m = {m["key"] for m in ordered_m}
+                ordered_m.extend(m for m in milestones if m.get("key") not in seen_m)
+                milestones = ordered_m
+                mutated = True
             if mutated:
                 cur["tracks"] = tracks
                 cur["milestones"] = milestones
@@ -2106,11 +3138,170 @@ def main(a, defer_inbox_commit=False):
     return out
 
 
+def add_showcase_options(cmd, prefix="", required=False):
+    cmd.add_argument("--" + prefix + "title", required=required)
+    cmd.add_argument("--" + prefix + "kind", choices=SHOWCASE_KINDS)
+    cmd.add_argument("--" + prefix + "target")
+    cmd.add_argument("--" + prefix + "note")
+    cmd.add_argument("--" + prefix + "step")
+
+
+def discussion_options(sub):
+    parser = sub.add_parser("discuss", help="Manage human-paced discussions.")
+    operations = parser.add_subparsers(dest="operation", required=True)
+    for op in ("list", "open", "post", "read", "advance", "verdict"):
+        cmd = operations.add_parser(op)
+        cmd.add_argument("--compact", action="store_true", help="Print compact JSON.")
+        if op == "list":
+            continue
+        cmd.add_argument("--me", required=True, type=name)
+        if op != "open":
+            cmd.add_argument("--topic", required=True)
+        if op in ("open", "post"):
+            body = cmd.add_mutually_exclusive_group()
+            body.add_argument("--text")
+            body.add_argument("--body", help="UTF-8 file, or - for standard input.")
+        if op == "open":
+            cmd.add_argument("--title", required=True)
+            cmd.add_argument("--members", type=name, nargs="+", required=True)
+            cmd.add_argument("--chair", type=name)
+            cmd.add_argument("--mode", choices=DISCUSSION_MODES, default="council")
+            cmd.add_argument("--max-rounds", type=int, choices=range(6), default=2)
+            cmd.add_argument("--refs", nargs="*", default=[], help="Prerequisite discussion IDs (comma or space separated).")
+            cmd.add_argument("--style", choices=DISCUSSION_STYLES, default="free", help="Writing style preset.")
+            blind = cmd.add_mutually_exclusive_group()
+            blind.add_argument("--blind", action="store_true", default=None)
+            blind.add_argument("--no-blind", dest="blind", action="store_false")
+        elif op == "post":
+            cmd.add_argument("--stance", required=True)
+            cmd.add_argument("--critique", default="")
+            cmd.add_argument("--evidence", default="")
+            cmd.add_argument("--append", action="store_true", help="Append a short follow-up in the current round.")
+            cmd.add_argument("--reply-to", default="", help="Optional short reference (<=80 chars) for follow-up.")
+            change = cmd.add_mutually_exclusive_group()
+            change.add_argument("--changed", action="store_true")
+            change.add_argument("--held", dest="changed", action="store_false")
+        elif op == "read":
+            cmd.add_argument("--verdict-only", action="store_true",
+                             help="For closed discussions, return only the finalized verdict and metadata.")
+        elif op == "advance":
+            cmd.add_argument("--note")
+            action = cmd.add_mutually_exclusive_group()
+            action.add_argument("--reveal", action="store_true", help="Unseal round 0 without advancing.")
+            action.add_argument("--note-only", action="store_true")
+            action.add_argument("--to-verdict", action="store_true")
+            action.add_argument("--extend", action="store_true", help="Extend max_rounds by 1 (up to 10) and advance.")
+        elif op == "verdict":
+            cmd.add_argument("--summary", required=True)
+            cmd.add_argument("--minority", default="")
+            cmd.add_argument("--to-showcase", action="store_true")
+            cmd.add_argument("--to-kb", action="store_true", help="Also distill this finalized verdict into mailbox/kb/.")
+            cmd.add_argument("--kb-kind", choices=KB_KINDS, default="convention")
+            cmd.add_argument("--kb-for", action="append", help="Target clients for --to-kb (default: all).")
+            cmd.add_argument("--step")
+            cmd.add_argument("--complete-step", action="store_true", help="Also mark linked --step milestone as done.")
+
+
+def kb_options(sub):
+    parser = sub.add_parser("kb", help="Manage shared project knowledge, watchdogs, tools, and pitfalls.")
+    ops = parser.add_subparsers(dest="operation", required=True)
+
+    ls = ops.add_parser("list", help="List shared knowledge entries.")
+    ls.add_argument("--kind", choices=KB_KINDS)
+    ls.add_argument("--for", dest="for_client", choices=KB_CLIENTS, help="Filter entries applicable to this client.")
+    ls.add_argument("--all", action="store_true", help="Include superseded and deprecated entries.")
+    ls.add_argument("--compact", action="store_true", help="Print compact one-line index.")
+
+    gt = ops.add_parser("get", help="Read one shared knowledge entry.")
+    gt.add_argument("--id", required=True)
+    gt.add_argument("--verify", action="store_true", help="Verify attached file SHA-256 against disk.")
+    gt.add_argument("--text", action="store_true", help="Print human/AI-readable text view.")
+
+    ad = ops.add_parser("add", help="Add a shared knowledge entry.")
+    ad.add_argument("--me", type=name, required=True)
+    ad.add_argument("--title", required=True, help="Short title (<=60 chars).")
+    ad.add_argument("--kind", choices=KB_KINDS, required=True)
+    ad.add_argument("--summary", required=True, help="One-line summary (<=120 chars).")
+    ad.add_argument("--for", dest="for_clients", action="append", help="Applicable clients (all/claude-code/codex/agy/gemini/human).")
+    ad_body = ad.add_mutually_exclusive_group()
+    ad_body.add_argument("--text", help="Inline Markdown body.")
+    ad_body.add_argument("--body", help="UTF-8 Markdown file, or - for stdin.")
+    ad.add_argument("--escape-newlines", action="store_true", help="Decode literal \\n in --text.")
+    ad.add_argument("--file", help="Optional shared project-relative script/doc path (SHA-256 recorded).")
+    ad.add_argument("--supersede", help="Mark an older kb-NNN entry as superseded by this new entry.")
+    ad.add_argument("--pin", action="store_true")
+    ad.add_argument("--compact", action="store_true")
+
+    up = ops.add_parser("update", help="Update an existing shared knowledge entry.")
+    up.add_argument("--me", type=name, required=True)
+    up.add_argument("--id", required=True)
+    up.add_argument("--title")
+    up.add_argument("--kind", choices=KB_KINDS)
+    up.add_argument("--summary")
+    up.add_argument("--for", dest="for_clients", action="append")
+    up_body = up.add_mutually_exclusive_group()
+    up_body.add_argument("--text")
+    up_body.add_argument("--body")
+    up.add_argument("--escape-newlines", action="store_true")
+    up_file = up.add_mutually_exclusive_group()
+    up_file.add_argument("--file")
+    up_file.add_argument("--clear-file", action="store_true")
+    up.add_argument("--compact", action="store_true")
+
+    vf = ops.add_parser("verify", help="Record that you tested and verified this KB entry.")
+    vf.add_argument("--me", type=name, required=True)
+    vf.add_argument("--id", required=True)
+    vf.add_argument("--note", default="", help="Optional brief verification note (<=120 chars).")
+    vf.add_argument("--compact", action="store_true")
+
+    dp = ops.add_parser("deprecate", help="Mark a KB entry deprecated (or --restore to active).")
+    dp.add_argument("--me", type=name, required=True)
+    dp.add_argument("--id", required=True)
+    dp.add_argument("--reason", default="")
+    dp.add_argument("--restore", action="store_true")
+    dp.add_argument("--compact", action="store_true")
+
+    pn = ops.add_parser("pin", help="Pin or unpin a KB entry.")
+    pn.add_argument("--me", type=name, required=True)
+    pn.add_argument("--id", required=True)
+    pn.add_argument("--unpin", action="store_true")
+    pn.add_argument("--compact", action="store_true")
+
+
 def cli():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=os.environ.get("MAILROOM_ROOT"))
     parser.add_argument("--version", action="version", version=VERSION)
     sub = parser.add_subparsers(dest="action", required=True)
+    discussion_options(sub)
+    kb_options(sub)
+
+    project = sub.add_parser("project", help="Read or change project metadata.")
+    project.add_argument("--me", type=name, default=os.environ.get("MAILROOM_ME"))
+    project.add_argument("--mode", choices=PROJECT_MODES)
+    project.add_argument("--goal")
+    project.add_argument("--leads", help="Comma-separated core seats. Use an empty string to clear.")
+    project.add_argument("--set-role", type=name)
+    project.add_argument("--role")
+    project.add_argument("--squad")
+    archive = project.add_mutually_exclusive_group()
+    archive.add_argument("--archive", dest="archived", action="store_true", default=None)
+    archive.add_argument("--unarchive", dest="archived", action="store_false")
+
+    gallery = sub.add_parser("showcase", help="Manage project highlights.")
+    operations = gallery.add_subparsers(dest="operation", required=True)
+    operations.add_parser("list").add_argument("--compact", action="store_true")
+    for operation in ("add", "update", "remove"):
+        cmd = operations.add_parser(operation)
+        cmd.add_argument("--me", type=name, required=True)
+        if operation != "add":
+            cmd.add_argument("--id", required=True)
+        if operation != "remove":
+            add_showcase_options(cmd, required=operation == "add")
+            pins = cmd.add_mutually_exclusive_group()
+            pins.add_argument("--pin", action="store_true", default=None)
+            if operation == "update":
+                pins.add_argument("--unpin", dest="pin", action="store_false")
 
     start = sub.add_parser("start", help="Open a shared mailbox and post its first assignment.")
     start.add_argument("--by", type=name, default="codex")
@@ -2143,6 +3334,9 @@ def cli():
         cmd = sub.add_parser(action)
         if action in ("init", "join"):
             cmd.add_argument("people", type=name, nargs="+")
+            if action == "init":
+                cmd.add_argument("--mode", choices=PROJECT_MODES)
+                cmd.add_argument("--goal")
             continue
         cmd.add_argument("--me", type=name, default=os.environ.get("MAILROOM_ME"))
         if action in ("read", "ack", "invite", "add-cc", "resolve-human"):
@@ -2170,6 +3364,7 @@ def cli():
             cmd.add_argument("--ack", action="store_true", help="Register the receipt after a verified read.")
             cmd.add_argument("--text", action="store_true", help="Print the letter as plain text, not JSON.")
         if action == "send":
+            add_showcase_options(cmd, "showcase-")
             cmd.add_argument("--to", type=name, nargs="+", required=True)
             cmd.add_argument("--attach", action="append", help="Shared project-relative artifact. Repeatable.")
             cmd.add_argument("--input-ready", action="store_true", help="Designated role confirms formal input in this letter.")
@@ -2179,6 +3374,7 @@ def cli():
             cmd.add_argument("--step", action="append", help="Update roadmap milestone status simultaneously (KEY=STATUS). Repeatable.")
             cmd.add_argument("--compact", action="store_true", help="Print one-line compact confirmation instead of JSON.")
             cmd.add_argument("--need-human", action="append", help="Tag human action needed (e.g. 'Codex窗口：当面授权启动').")
+            cmd.add_argument("--options", action="append", help="Optional '|'-separated questionnaire choices matching each --need-human item (e.g. '方案A|方案B'). Repeatable.")
             cmd.add_argument("--priority", choices=PRIORITY_TIERS, help="Optional task priority tier: blocking, timed, normal, low.")
             cmd.add_argument("--due", type=due_iso, help="Optional ISO deadline for timed human tasks.")
             cmd.add_argument("--via", choices=REPLY_MODES, help="Suggested human reply channel: tower (default, also allows window) or window (must answer in agent window).")
@@ -2213,6 +3409,7 @@ def cli():
             cmd.add_argument("--ack", action="store_true", help="Acknowledge unread letters returned in catchup.")
             cmd.add_argument("--max-chars", type=int, default=8000, help="Max total chars for catchup snapshot (default 8000).")
             cmd.add_argument("--no-pulse", action="store_true", help="Do not update heartbeat.json.")
+            cmd.add_argument("--client", choices=KB_CLIENTS, help="Optional client type to filter [共享库索引] entries.")
         if action == "ack":
             cmd.add_argument("--digest", required=True)
         if action in ("wait", "close", "pool-add", "pool-claim", "pool-done"):
@@ -2249,7 +3446,10 @@ def cli():
             cmd.add_argument("--due", type=due_or_label, help="Optional ISO deadline or short gate label (e.g. 开群以前).")
             cmd.add_argument("--after", help="Comma-separated prerequisite milestone keys (cross-track allowed); empty string clears.")
             cmd.add_argument("--note", help="Short note for this milestone.")
+            cmd.add_argument("--clear-track", action="store_true", help="Move this milestone back out of any track.")
             cmd.add_argument("--remove", type=name, help="Remove a milestone by key.")
+            cmd.add_argument("--order", help="Comma-separated milestone keys to reorder milestones.")
+            cmd.add_argument("--track-order", help="Comma-separated track keys to reorder tracks.")
             cmd.add_argument("--limit", type=int, default=50, help="Max aggregated outcomes to return.")
         if action == "focus":
             cmd.add_argument("--main", help="My main task, in one line.")
@@ -2294,8 +3494,56 @@ if __name__ == "__main__":
             print("报到 %d/%d | 置顶 %s" % (sum(row["ready"] for row in rows), len(rows), result["pin"] or "未设置"))
             for row in rows:
                 print("%s %s" % (row["member"], "已报到" if row["ready"] else "缺 " + "、".join(row["missing"])))
+        elif args.action == "discuss" and args.compact:
+            print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+        elif args.action == "showcase" and args.operation == "list" and args.compact:
+            print("\n".join("%s%s [%s] %s" % ("* " if x.get("pinned") else "", x["id"],
+                                               x.get("kind", "note"), x["title"])
+                            for x in result["items"]) or "NO_ITEMS")
+        elif args.action == "kb" and args.operation == "list" and args.compact:
+            rows = []
+            for x in result["items"]:
+                star = "* " if x.get("pinned") else ""
+                st = "" if x.get("status", "active") == "active" else (" [" + x["status"] + "]")
+                vc = len(x.get("verified_by") or [])
+                vtag = (" (验真:%d)" % vc) if vc else ""
+                cl = ",".join(x.get("for_clients") or ["all"])
+                rows.append("%s%s [%s|%s]%s %s%s — %s" % (
+                    star, x["id"], x.get("kind", "tool"), cl, st, x["title"], vtag, x.get("summary", "")))
+            print("\n".join(rows) or "NO_KB_ITEMS")
+        elif args.action == "kb" and args.operation == "get" and args.text:
+            chk = result.get("file_check")
+            if chk and chk["state"] != "match":
+                print("【警告：关联文件 SHA-256 校验未通过（%s），请先人工核对再使用！】" % chk["state"])
+            cl = ",".join(result.get("for_clients") or ["all"])
+            st = result.get("status") or "active"
+            head = "%s [%s|%s|%s] %s" % (result["id"], result.get("kind", ""), cl, st, result["title"])
+            if result.get("pinned"):
+                head = "* " + head
+            print(head)
+            print("摘要：%s" % (result.get("summary") or ""))
+            print("作者：%s  更新：%s" % (result.get("author", ""), result.get("updated_at", "")))
+            if result.get("superseded_by"):
+                print("【提示：本条已被 %s 取代】" % result["superseded_by"])
+            if result.get("deprecated_reason"):
+                print("【已废弃原因】%s" % result["deprecated_reason"])
+            if result.get("file_ref"):
+                cstate = ("  [" + chk["state"] + "]") if chk else ""
+                print("关联文件：%s  SHA-256 %s%s" % (result["file_ref"], result.get("file_short") or "", cstate))
+            if result.get("verified_by"):
+                vstr = "、".join("%s%s" % (v["by"], ("(" + v["note"] + ")") if v.get("note") else "") for v in result["verified_by"])
+                print("已验真：%s" % vstr)
+            body = (result.get("body") or "").strip()
+            if body:
+                print("\n" + body)
+        elif args.action == "kb" and getattr(args, "compact", False) and "item" in result:
+            it = result["item"]
+            print("OK %s [%s|%s] %s (%s)" % (
+                it["id"], it.get("kind", ""), ",".join(it.get("for_clients") or ["all"]), it["title"], it.get("status", "active")))
         elif args.action == "send" and args.compact:
             parts = ["OK %s -> %s" % (result["posted"], ",".join(result["to"]))]
+            if result.get("showcase_id"):
+                parts.append("showcase:" + result["showcase_id"])
             if result.get("steps"):
                 parts.append("steps:" + ",".join(result["steps"]))
             if result.get("monitoring_marker"):
@@ -2357,6 +3605,6 @@ if __name__ == "__main__":
         sys.stdout.flush()
         if deferred_commit is not None:
             commit_inbox_receipts(*deferred_commit)
-    except (OSError, ValueError, KeyError, TimeoutError) as exc:
+    except (OSError, ValueError, KeyError, argparse.ArgumentTypeError) as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(1)
