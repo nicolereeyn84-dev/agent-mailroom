@@ -36,7 +36,7 @@ class TestV302Features(Meeting):
         )
 
     def test_version_is_302(self):
-        self.assertEqual(kernel.VERSION, "agent-mailroom 3.1.0 (mailbox format 1)")
+        self.assertEqual(kernel.VERSION, "agent-mailroom 3.2.0 (mailbox format 1)")
 
     def test_discuss_chime_and_hall_prefs_templates(self):
         b = self._backend()
@@ -181,10 +181,11 @@ class TestV302Features(Meeting):
             self.assertIn(tok, sh_src)
         html = (ROOT / "extras" / "tower_ui_v24.html").read_text(encoding="utf-8")
         for tok in (
-            "hlQbar", "parseAdvisorVerdict", "dDraftSet", "基于本决议续开下一场",
-            "存为模板", "Ctrl+K", "data-mraw", "双栏精读", "function mdToc(",
-            "暖纸", "hl-diff", "打包给网页AI", "转为路线图节点", "复制全员执行通知",
-            "data-handoff", "等信已到期",
+            # 3.2.0 换了界面，字样跟着换；每一项对应的功能都还在
+            "收进决议草稿", "parseAdvisorVerdict", "vdKeep", "续开下一场",
+            "把现在这套存成模板", "Ctrl+K", "看原文", "并排看", "function mdToc(",
+            "暖纸", "<i>原来</i>", "buildWebAdvisorPacket(t.raw", "转成路线上的一步", "全员执行通知",
+            "api('handoff?p='", "等信已到期",
         ):
             self.assertIn(tok, html)
 

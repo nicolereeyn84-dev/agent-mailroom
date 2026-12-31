@@ -17,14 +17,298 @@ Project configuration (no hardcoded personal paths):
   --projects-file projects.json                (JSON list of {"desktop","label","root"})
 """
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
 import sys
+import threading
 import time
 from datetime import datetime, timezone, timedelta
 from functools import lru_cache
 from pathlib import Path
+
+_CACHE_VERSION = 1
+_CACHE_DIR_PROVIDER = None
+_MEM_CACHE = {}           # canon_root -> {"data": dict, "lock": Lock}
+_MEM_CACHE_GUARD = threading.Lock()
+
+
+def set_cache_dir(provider):
+    """Register a local directory (Path or 0-arg callable returning Path) for read-only scan caches.
+    Never writes inside any mailbox; safe to call multiple times (e.g. after --state-dir).
+    """
+    global _CACHE_DIR_PROVIDER
+    _CACHE_DIR_PROVIDER = provider
+
+
+def _canon_root(root_str):
+    text = str(root_str or "").strip()
+    try:
+        return os.path.normcase(os.path.normpath(os.path.abspath(text)))
+    except OSError:
+        return os.path.normcase(os.path.normpath(text))
+
+
+def _cache_file(canon):
+    prov = _CACHE_DIR_PROVIDER
+    if prov is None:
+        return None
+    try:
+        folder = Path(prov() if callable(prov) else prov)
+    except Exception:
+        return None
+    tag = hashlib.sha256(canon.encode("utf-8")).hexdigest()[:16]
+    return folder / ("scan-%s.json" % tag)
+
+
+def _get_cache_slot(root_str):
+    canon = _canon_root(root_str)
+    with _MEM_CACHE_GUARD:
+        slot = _MEM_CACHE.get(canon)
+        if slot is None:
+            slot = {"canon": canon, "lock": threading.Lock(), "data": None, "path": None}
+            _MEM_CACHE[canon] = slot
+    return slot
+
+
+def _load_root_cache(slot):
+    path = _cache_file(slot["canon"])
+    if slot["data"] is not None and slot["path"] == path:
+        return slot["data"], path
+    data = None
+    if path is not None and path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and raw.get("v") == _CACHE_VERSION and raw.get("root") == slot["canon"]:
+                if all(isinstance(raw.get(k), dict) for k in ("sent", "receipts", "human_done", "cc")):
+                    data = raw
+        except (OSError, ValueError):
+            data = None
+    if data is None:
+        data = {"v": _CACHE_VERSION, "root": slot["canon"], "sent": {}, "receipts": {}, "human_done": {}, "cc": {}}
+    slot["data"] = data
+    slot["path"] = path
+    return data, path
+
+
+def _save_root_cache(path, data):
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".%d.tmp" % threading.get_ident())
+        tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except Exception:
+            pass
+
+
+def _scan_dir_entries(folder: Path):
+    """Fast scandir returning [(name, dir_mtime_ns), ...] for non-hidden subdirectories."""
+    out = []
+    try:
+        with os.scandir(folder) as it:
+            for e in it:
+                if e.name.startswith("."):
+                    continue
+                try:
+                    if not e.is_dir(follow_symlinks=False):
+                        continue
+                    out.append((e.name, e.stat(follow_symlinks=False).st_mtime_ns))
+                except OSError:
+                    continue
+    except OSError:
+        return []
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def _sync_sent(root: Path, who: str, cache_sent: dict):
+    """Incrementally sync immutable sent/<key>/info.json metadata for one participant."""
+    folder = root / "participants" / who / "sent"
+    entries = _scan_dir_entries(folder)
+    prev = cache_sent.get(who)
+    if not isinstance(prev, dict):
+        prev = {}
+    live_keys = {k for k, _ in entries}
+    dirty = False
+    for stale in list(prev.keys()):
+        if stale not in live_keys:
+            del prev[stale]
+            dirty = True
+
+    n = len(entries)
+    # On small mailboxes (<=60 letters) or the 10 most recently modified letters, also verify info.json
+    # (mtime_ns, size) so even in-place edits by tests are detected immediately; historical letters in
+    # huge mailboxes reuse cached metadata with 0 extra syscalls.
+    if n <= 60:
+        verify_idx = set(range(n))
+    else:
+        verify_idx = set(sorted(range(n), key=lambda k: entries[k][1])[-10:])
+    result = []
+    for idx, (key, dm) in enumerate(entries):
+        rec = prev.get(key)
+        hit = False
+        if isinstance(rec, list) and len(rec) == 3 and isinstance(rec[2], dict):
+            if idx not in verify_idx:
+                hit = True
+            else:
+                try:
+                    st = (folder / key / "info.json").stat()
+                    if st.st_mtime_ns == rec[0] and st.st_size == rec[1]:
+                        hit = True
+                except OSError:
+                    prev.pop(key, None)
+                    dirty = True
+                    continue
+        if hit:
+            result.append((key, rec[2]))
+            continue
+        info = folder / key / "info.json"
+        try:
+            st = info.stat()
+            msg = load_json(info)
+        except (OSError, ValueError):
+            if key in prev:
+                prev.pop(key, None)
+                dirty = True
+            continue
+        if not isinstance(msg, dict):
+            continue
+        prev[key] = [st.st_mtime_ns, st.st_size, msg]
+        dirty = True
+        result.append((key, msg))
+
+    if cache_sent.get(who) is not prev:
+        cache_sent[who] = prev
+        if prev:
+            dirty = True
+    return result, dirty
+
+
+def _sync_receipts(root: Path, who: str, cache_rcp: dict):
+    """Incrementally sync receipts/<key>/info.json -> {key: {'read': iso}} with 0 opens on cache hit."""
+    folder = root / "participants" / who / "receipts"
+    entries = _scan_dir_entries(folder)
+    prev = cache_rcp.get(who)
+    if not isinstance(prev, dict):
+        prev = {}
+    live_keys = {k for k, _ in entries}
+    dirty = False
+    for stale in list(prev.keys()):
+        if stale not in live_keys:
+            del prev[stale]
+            dirty = True
+
+    out = {}
+    for key, _dm in entries:
+        rec = prev.get(key)
+        if isinstance(rec, str):
+            out[key] = {"read": rec} if rec else {}
+            continue
+        info = folder / key / "info.json"
+        try:
+            d = load_json(info)
+        except (OSError, ValueError):
+            if key in prev:
+                prev.pop(key, None)
+                dirty = True
+            continue
+        read_iso = d.get("read") if isinstance(d, dict) and isinstance(d.get("read"), str) else ""
+        prev[key] = read_iso
+        dirty = True
+        out[key] = {"read": read_iso} if read_iso else {}
+
+    if cache_rcp.get(who) is not prev:
+        cache_rcp[who] = prev
+        if prev:
+            dirty = True
+    return out, dirty
+
+
+def _sync_human_done(root: Path, who: str, cache_hd: dict):
+    """Incrementally sync human_done/<key>/info.json presence (never parses unused JSON)."""
+    folder = root / "participants" / who / "human_done"
+    entries = _scan_dir_entries(folder)
+    prev = cache_hd.get(who)
+    if not isinstance(prev, dict):
+        prev = {}
+    live_keys = {k for k, _ in entries}
+    dirty = False
+    for stale in list(prev.keys()):
+        if stale not in live_keys:
+            del prev[stale]
+            dirty = True
+
+    out = set()
+    for key, _dm in entries:
+        if prev.get(key) == 1:
+            out.add(key)
+            continue
+        if (folder / key / "info.json").is_file():
+            prev[key] = 1
+            dirty = True
+            out.add(key)
+        elif key in prev:
+            del prev[key]
+            dirty = True
+
+    if cache_hd.get(who) is not prev:
+        cache_hd[who] = prev
+        if prev:
+            dirty = True
+    return out, dirty
+
+
+def _sync_cc(root: Path, who: str, cache_cc: dict):
+    """Scan participants/<who>/cc ONCE per participant instead of N stat() calls per letter."""
+    cc_root = root / "participants" / who / "cc"
+    entries = _scan_dir_entries(cc_root)
+    prev = cache_cc.get(who)
+    if not isinstance(prev, dict):
+        prev = {}
+    live_keys = {k for k, _ in entries}
+    dirty = False
+    for stale in list(prev.keys()):
+        if stale not in live_keys:
+            del prev[stale]
+            dirty = True
+
+    out = {}
+    for key, dm in entries:
+        rec = prev.get(key)
+        if isinstance(rec, list) and len(rec) == 2 and rec[0] == dm and isinstance(rec[1], list):
+            out[key] = rec[1]
+            continue
+        peers = [peer for peer, _ in _scan_dir_entries(cc_root / key) if (cc_root / key / peer / "info.json").is_file()]
+        try:
+            dm = (cc_root / key).stat().st_mtime_ns
+        except OSError:
+            pass
+        prev[key] = [dm, peers]
+        dirty = True
+        out[key] = peers
+
+    if cache_cc.get(who) is not prev:
+        cache_cc[who] = prev
+        if prev:
+            dirty = True
+    return out, dirty
+
+
+def cached_sent_records(root: Path, who: str):
+    """Return [(key, msg_dict), ...] for one participant using the shared local scan cache."""
+    slot = _get_cache_slot(str(root))
+    with slot["lock"]:
+        data, path = _load_root_cache(slot)
+        items, dirty = _sync_sent(Path(root), who, data["sent"])
+        if dirty:
+            _save_root_cache(path, data)
+        return items
 
 def local_tz():
     return datetime.now().astimezone().tzinfo
@@ -297,19 +581,40 @@ def scan_mailbox(desktop: str, label: str, root_str: str, human: str = "owner", 
     receipts = {}
     human_done = set()
     aliases = {}
-    for who in participants:
-        p = people_dir / who
-        receipts[who] = {k: r for k, r in records(p / "receipts")}
-        for k, _ in records(p / "human_done"):
-            human_done.add(k)
-        al_path = p / "alias.json"
-        if al_path.is_file():
-            try:
-                al = load_json(al_path)
-                if al and al.get("name"):
-                    aliases[who] = al["name"]
-            except (OSError, ValueError):
-                pass
+    sent_by_who = {}
+    cc_by_who = {}
+    slot = _get_cache_slot(root_str)
+    with slot["lock"]:
+        cache_data, cache_path = _load_root_cache(slot)
+        cache_dirty = False
+        live_people = set(participants)
+        for bucket in ("sent", "receipts", "human_done", "cc"):
+            for stale_who in list(cache_data[bucket].keys()):
+                if stale_who not in live_people:
+                    del cache_data[bucket][stale_who]
+                    cache_dirty = True
+        for who in participants:
+            p = people_dir / who
+            rcp, d1 = _sync_receipts(root, who, cache_data["receipts"])
+            receipts[who] = rcp
+            hd, d2 = _sync_human_done(root, who, cache_data["human_done"])
+            human_done.update(hd)
+            s_rows, d3 = _sync_sent(root, who, cache_data["sent"])
+            sent_by_who[who] = s_rows
+            cc_map, d4 = _sync_cc(root, who, cache_data["cc"])
+            cc_by_who[who] = cc_map
+            if d1 or d2 or d3 or d4:
+                cache_dirty = True
+            al_path = p / "alias.json"
+            if al_path.is_file():
+                try:
+                    al = load_json(al_path)
+                    if al and al.get("name"):
+                        aliases[who] = al["name"]
+                except (OSError, ValueError):
+                    pass
+        if cache_dirty:
+            _save_root_cache(cache_path, cache_data)
     base["aliases"] = aliases
 
     # Pass 1: collect letters, extra CCs, supersedes, resolves, done outcomes
@@ -318,9 +623,9 @@ def scan_mailbox(desktop: str, label: str, root_str: str, human: str = "owner", 
     superseded_by = {}
     for who in participants:
         p = people_dir / who
-        for key, msg in records(p / "sent"):
-            cc_dir = p / "cc" / key
-            extra_cc = [peer for peer, _ in records(cc_dir)]
+        cc_map = cc_by_who.get(who) or {}
+        for key, msg in sent_by_who.get(who) or ():
+            extra_cc = cc_map.get(key) or ()
             eff_to = sorted(set(msg.get("to", [])) | set(extra_cc))
             for old in msg.get("supersedes") or []:
                 superseded_by[old] = key

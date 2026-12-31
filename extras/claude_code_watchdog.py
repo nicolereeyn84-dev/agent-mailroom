@@ -1,10 +1,10 @@
-"""Mailbox watchdog for Claude Code (background-command mode & hooks). Optional: the mailbox works without it.
+"""Mailbox watchdog for Claude Code & DeepSeek Harness (background-command mode & hooks). Optional: the mailbox works without it.
 
-Recommended Background-Command Mode (v3.1.0, e.g. Claude Code run_in_background: true):
+Recommended Background-Command Mode (v3.2.0, e.g. Claude Code / DSH pwsh run_in_background: true):
   PowerShell (MUST end with "; exit $LASTEXITCODE" and NEVER use "2>&1"):
-    $env:PYTHONIOENCODING='utf-8'; python -B -X utf8 claude_code_watchdog.py --root MAILBOX --me YOUR_ID --bg; exit $LASTEXITCODE
+    $env:PYTHONIOENCODING='utf-8'; python -B -X utf8 claude_code_watchdog.py --root MAILBOX --me YOUR_ID --bg --settle-seconds 5; exit $LASTEXITCODE
   bash:
-    PYTHONIOENCODING=utf-8 python -B -X utf8 claude_code_watchdog.py --root MAILBOX --me YOUR_ID --bg
+    PYTHONIOENCODING=utf-8 python -B -X utf8 claude_code_watchdog.py --root MAILBOX --me YOUR_ID --bg --settle-seconds 5
 
   --bg defaults to: --poll, --poll-minutes 300 (5h window), --wake-on-existing (closes read->rearm gap),
   adaptive timeout (starts at 120s, auto-scales to max(90s, 3x measured check duration)), and clear exit codes:
@@ -144,8 +144,19 @@ def in_scope(a, cwd):
     return False
 
 
+def _canonical_root(raw):
+    """Normalize --root before hashing so trailing slashes, slash direction, or drive case never split lock files."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    try:
+        return os.path.normcase(os.path.normpath(os.path.abspath(text)))
+    except OSError:
+        return os.path.normcase(os.path.normpath(text))
+
+
 def state_file(a):
-    tag = hashlib.sha256((a.root + "|" + a.me).encode("utf-8")).hexdigest()[:16]
+    tag = hashlib.sha256((_canonical_root(a.root) + "|" + a.me).encode("utf-8")).hexdigest()[:16]
     return Path(tempfile.gettempdir()) / ("mailroom-watchdog-%s.json" % tag)
 
 

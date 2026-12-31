@@ -1,6 +1,6 @@
 """A shared-directory mailbox. Requires Python 3.8+ and atomic directory rename.
 
-Script version 3.1.0. The mailbox format on disk is still {"format": "agent-mailroom", "version": 1}:
+Script version 3.2.0. The mailbox format on disk is still {"format": "agent-mailroom", "version": 1}:
 new features use optional fields, files and folders that v1 scripts ignore, so old and
 new scripts can work on the same mailbox.
 """
@@ -17,7 +17,7 @@ from pathlib import Path, PureWindowsPath
 from uuid import uuid4
 
 
-VERSION = "agent-mailroom 3.1.0 (mailbox format 1)"
+VERSION = "agent-mailroom 3.2.0 (mailbox format 1)"
 DISCUSSION_MODES = ("council", "debate", "roundtable")
 DISCUSSION_STYLES = ("free", "story", "plain")
 DISCUSS_NOTE_MAX = 2000
@@ -29,7 +29,7 @@ MILESTONE_STATUSES = ("todo", "active", "blocked", "done")
 PROJECT_MODES = ("solo", "duo", "team")
 SHOWCASE_KINDS = ("doc", "web", "release", "decision", "note")
 KB_KINDS = ("watchdog", "tool", "pitfall", "playbook", "convention")
-KB_CLIENTS = ("all", "claude-code", "codex", "agy", "gemini", "human")
+KB_CLIENTS = ("all", "claude-code", "codex", "agy", "dsh", "gemini", "human")
 KB_STATUSES = ("active", "superseded", "deprecated")
 KB_BODY_MAX = 32000
 
@@ -883,10 +883,15 @@ def kb_check_file(root, entry):
         return {"path": ref, "state": "unavailable: " + str(exc), "expected": expected, "actual": None}
 
 
-def kb_sort_key(row):
+def kb_sort_key(row, client=None):
+    fc = row.get("for_clients") or ["all"]
+    # When filtering for a specific client (e.g. catchup --client dsh), rank client-dedicated
+    # entries ahead of generic "all" entries so the client's own watchdog is never pushed off.
+    client_match = bool(client and client != "all" and client in fc and "all" not in fc)
     return (
         row.get("pinned") is True,
         row.get("status", "active") == "active",
+        client_match,
         len(row.get("verified_by") or []),
         row.get("updated_at") or "",
         kb_number(row.get("id", "")),
@@ -917,7 +922,7 @@ def kb_scan(root, kind=None, client=None, include_all=False):
         if client and client != "all" and "all" not in fc and client not in fc:
             continue
         rows.append(row)
-    rows.sort(key=kb_sort_key, reverse=True)
+    rows.sort(key=lambda r: kb_sort_key(r, client=client), reverse=True)
     return rows
 
 
@@ -3222,7 +3227,7 @@ def kb_options(sub):
     ad.add_argument("--title", required=True, help="Short title (<=60 chars).")
     ad.add_argument("--kind", choices=KB_KINDS, required=True)
     ad.add_argument("--summary", required=True, help="One-line summary (<=120 chars).")
-    ad.add_argument("--for", dest="for_clients", action="append", help="Applicable clients (all/claude-code/codex/agy/gemini/human).")
+    ad.add_argument("--for", dest="for_clients", action="append", help="Applicable clients (all/claude-code/codex/agy/dsh/gemini/human).")
     ad_body = ad.add_mutually_exclusive_group()
     ad_body.add_argument("--text", help="Inline Markdown body.")
     ad_body.add_argument("--body", help="UTF-8 Markdown file, or - for stdin.")

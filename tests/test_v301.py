@@ -21,7 +21,7 @@ import tower_ui_v24 as ui
 
 class TestV301Kernel(Meeting):
     def test_version_is_301(self):
-        self.assertTrue(kernel.VERSION.startswith(("agent-mailroom 3.0.", "agent-mailroom 3.1.")))
+        self.assertTrue(kernel.VERSION.startswith(("agent-mailroom 3.0.", "agent-mailroom 3.1.", "agent-mailroom 3.2.")))
 
     def test_note_and_verdict_limits_hard_reject(self):
         self.cli(*self.create)
@@ -260,9 +260,11 @@ class TestV301TowerUI(Meeting):
 
         html = (ROOT / "extras" / "tower_ui_v24.html").read_text(encoding="utf-8")
         for token in (
-            "function mdRender(", "function mdInline(", "给外脑解读", "决议宪章",
-            "导出 .md", "导出全系列 .md", "点名补充", "＋ 追加一轮", "放大精读",
-            "DNOTE_MAX=2000", "DVERD_MAX=2000", "立即重连", "重连中…",
+            # 3.2.0 换了界面，字样跟着换；每一项对应的功能都还在
+            "function mdRender(", "function mdInline(", "请外脑看看", "决议宪章",
+            "导出成 .md", "导出全系列", "点名补充", "追加一轮", "function reader(",
+            "tally($('cTx'),()=>", "return 2000-(", "tally($('vs'),2000)", "tally($('vm'),2000)",
+            "立即重连", "重连中…",
         ):
             self.assertIn(token, html)
 

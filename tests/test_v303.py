@@ -48,7 +48,7 @@ class TestV303ShellCapsuleHide(unittest.TestCase):
             p = Path(td) / "tower-ui-state.json"
             # Missing file -> safe defaults
             st0 = tower_shell.load_shell_ui_state(p)
-            self.assertEqual(st0, {"dock": "top", "xfrac": 0.5, "pill_hidden": False})
+            self.assertEqual(st0, {"dock": "top", "xfrac": 0.5, "pill_hidden": False, "screen": "", "auto_hide": True, "look": "auto"})   # 3.2.0 多记了屏幕、「全屏时自动藏」和页面的深浅
 
             # Save hidden=True
             tower_shell.save_shell_ui_state(p, "top", 0.35, True)
@@ -69,7 +69,7 @@ class TestV303ShellCapsuleHide(unittest.TestCase):
 
     def test_tray_toggle_pill_signature_and_labels(self):
         src = (ROOT / "extras" / "tower_shell.py").read_text(encoding="utf-8")
-        for token in ("is_pill_hidden", "隐藏悬浮胶囊", "显示悬浮胶囊", '"toggle_pill"', "pill_hidden"):
+        for token in ("is_pill_hidden", "藏起胶囊", "显示胶囊", '"toggle_pill"', "pill_hidden"):
             self.assertIn(token, src)
 
 
@@ -97,7 +97,7 @@ class TestV303KernelAndBackend(unittest.TestCase):
         _cli("--root", str(root), "init", "hub", "owner", "alpha", "beta", "--mode", "duo", "--goal", f"Ship {title}")
 
     def test_kernel_version_and_send_options(self):
-        self.assertIn("3.1.0", mailroom.VERSION)
+        self.assertIn("3.2.0", mailroom.VERSION)
         self.assertEqual(mailroom.DISCUSS_VERDICT_MAX, 2000)
 
         att = self.box1.parent / "spec.md"
@@ -247,13 +247,14 @@ class TestV303FrontendAndJsLogic(unittest.TestCase):
     def test_html_markers_and_node_unit_checks(self):
         html = (ROOT / "extras" / "tower_ui_v24.html").read_text(encoding="utf-8")
         for token in (
-            "DVERD_MAX=2000",
-            "外脑 / 导出 ▾",
-            "新建信箱 / 拿开局提示词",
-            "复制建箱提示词给 AI",
-            "决策收件箱",
-            "一键全部交卷",
-            "本机二次确认",
+            # 3.2.0 换了界面，字样跟着换；每一项对应的功能都还在
+            "tally($('vs'),2000)",
+            'data-do="hallBrain"',
+            "开局提示词",
+            "让 AI 替你建",
+            'data-do="sendAll">全部发出',
+            "function sendAll(",
+            "gate_confirm:true",
             "function parseTaskQuestions(",
             "function composeTaskAnswer(",
             "function buildNewProjPrompt(",

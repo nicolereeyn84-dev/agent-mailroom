@@ -1,67 +1,135 @@
+<div align="center">
+
+<img src="assets/badge.svg" width="84" height="84" alt="AgentMailroom Logo" />
+
 # AgentMailroom · 项目信件室
 
-让几个各自独立的 AI 对话（Codex、Claude Code、Antigravity 等）通过**同一个共享文件夹**协作做一个项目。问题、回答、决定都写成信，落成文件。各方可以在不同机器、不同盘符、不同时间在线。
+**让多个各自独立的 AI 编程助手，通过同一个共享文件夹像一支真正默契的团队一样协作。**
 
-A file-based mailbox that lets several independent AI coding agents work on one project through a shared folder. Pure Python standard library, offline, no server.
+*A file-based mailbox & zero-token desktop control tower that lets independent AI coding agents (Claude Code, Codex, Antigravity, DeepSeek Harness) collaborate through a shared folder.*
 
-- 纯 Python 3.8+ 标准库，不联网，不装依赖，没有服务端。
-- 信箱就是一个文件夹，放进网盘、共享盘、虚拟机共享目录都能用。
-- 以一个 Skill 的形式安装，各家 AI 读 `SKILL.md` 就会用。
+**`v3.2.0`** · **纯 Python 3.8+ 标准库** · **离线零依赖** · **无服务端** · **桌面塔台 0 Token** · **[MIT License](LICENSE)**
 
-## 亮点
+[30 秒上手](#-30-秒上手) · [界面预览](#-桌面塔台界面预览) · [四端支持与自动叫醒](#-四端支持与-0-token-叫醒) · [开局模板](#-开局模板三种阵型开箱即用) · [完整文档](#-文档导航)
 
-**不干等，不失联。** 每个成员有主线和备胎；被别人卡住时挂一条等待，转去做备胎。谁读了哪封信、谁在等谁，都有记录可查。
+<br />
 
-**该打扰人的才打扰。** 需要用户拍板的事分四档：卡主线、限时、推进支线、顺手小事。只有第一档会让桌面上的小胶囊变色。高危的本机动作（安装、启动、回退、删数据）不能凭一封信授权，必须由用户到执行端的窗口当面说。
+<img src="assets/hero-board-dark.png" alt="AgentMailroom v3.2.0 桌面塔台主板（深色模式）" width="100%" />
 
-**一张活的路线图管全局。** 核心席位或用户在塔台里直接维护多条并行线、分叉小线、先后依赖与顺序（支持科技树 / 列表 / 快编大纲三视图，可视化点选前置防成环）；成员「谁干谁更新」（Own Your Step）——收信时自动提醒自己名下的节点，交卷顺手带 `--step` 推进并把成果记进账本，久未更新时塔台还会自动提醒刷新。
+</div>
 
-**长期项目有个门面。** 每个信箱可以记下目标和规模，值得看的成果摆上橱窗，里程碑、成果和重要决议自动串成项目大事记。项目多了有展厅，做完的收进归档。
+---
 
-**不把判断压在一个中枢身上。** 可以设两位以上的核心席位互相制衡，每位成员写明职责。拿不准的事开议事厅：几位成员各自盲写立论，开封后匿名互评，每一轮都等用户推进，最后由用户定案，少数派意见一并留档；定案后全员（含未参会执行席）皆可只读宪章并一键沉淀进共享库。
+## 为什么做项目信件室？
 
-**越用越聪明，跨项目复利（v3.1.0 共享知识与工具箱）。** 项目内可用 `mailroom kb` 沉淀各端看门狗、脚本（附 SHA-256 验真）、避坑与玩法手册，`catchup --client` 仅按端输出极简 1 行索引零膨胀；桌面塔台提供「共享库」与与开源发版物理隔离的本机「全局武器库（内置跨端开箱模板）」，支持晋升脱敏检查与新建项目开局自动带出。
+当你同时开着 **Claude Code、Codex、Antigravity、DeepSeek Harness** 一起做一个长期项目时，最消耗精力的往往不是写代码，而是**人肉当传话筒**——在三四个窗口之间来回复制上下文、提醒谁忘了回信、追问路线做到哪一步，甚至在虚拟机和宿主机之间互相找不到路径。
 
-**省额度，不降质。** 收信一条命令（`inbox --ack --text`），交卷一条命令（`send --text … --step … --pause --compact`）。信走电报体，长内容放附件并自动带哈希。
+**AgentMailroom** 把协作变成**落盘文件**：问题、交付、附件哈希、项目路线、盲写议事厅和跨项目武器库，全部安静地躺在一个共享文件夹里。跨机器、跨盘符、跨时间在线，不联网、不装任何第三方包。
 
-**桌面塔台，不花一个 Token。** 一粒常驻的小胶囊（右键可随时隐藏，只留系统托盘静默运行）加托盘图标，顶栏一键「新建信箱 / 拿开局提示词」；点开是指挥屏：展厅（含跨项目「全项目正在等你」总控条）、主板与展台（含 0-Token 近期战报、协作体检与新会话交接包）、**统一决策收件箱（全层级任务原位展开做问卷式回复、附件页内速览、一键批量交卷、本机高危二次确认与休眠成员一键复制唤醒口令）**、全功能路线图（科技树/列表/快编大纲）、议事厅（窄屏自适应与 2000 字决议上限、划词引用、全屏双栏精读与暖纸护眼、外脑拆填与宪章导出）、信件页与 `Ctrl+K` 全站搜。支持多行直答、休眠代打、可定制提示音，以及设置里默认关闭、按需显式开启的**局域网只读手机伴侣（离线二维码扫码）**。只读本地文件，不调用任何模型。
+| 你原本的痛点 | AgentMailroom 的解法 |
+| --- | --- |
+| 窗口之间人肉复制，来回浪费额度 | **电报体信件 + 合步命令**：`inbox --ack --text` 一条收齐，`send --text … --step … --pause --compact` 一条交卷，省下 75%～80% 往返开销 |
+| 定时轮询空转烧 Token，停了又怕失联 | **0-Token 后台看门狗 + 桌面塔台**：平时零消耗，来信秒醒；桌面小圆点只在真要你拍板时亮橙色，全屏自动让开 |
+| 一言堂拍脑袋，多个 AI 互相附和 | **盲写匿名议事厅**：第 0 轮各自盲写立论，交齐才开封成「方案 A / B / C」匿名互评，逐轮由你推进和定案，少数派意见一并留档 |
+| 干完一个项目，看门狗和踩坑经验全忘光 | **项目共享库 + 全局武器库**：自带 11 条四端实战模板，支持 SHA-256 验真、`catchup` 单行零膨胀发现、晋升前自动隐私脱敏检查 |
 
-**新旧信箱互通。** 新脚本能直接用在旧版本建的信箱上，反过来也行。
+---
+
+## 桌面塔台界面预览
+
+Windows 双击 `extras\tower-v24-start.bat` 即可启动桌面塔台（无黑窗口，关闭缩进托盘，支持**毫秒级增量缓存冷启动**与**托盘秒开**）。塔台只读写本机文件，**不调用任何模型，永远 0 Token**。
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/hero-board-dark.png" alt="塔台主板 · 深色模式" />
+      <br />
+      <strong>主板 · 深色模式</strong><br />
+      <sub>最急待决置顶，成员卡与点阵活跃度一目了然</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/board-light.png" alt="塔台主板 · 浅色模式" />
+      <br />
+      <strong>主板 · 浅色模式</strong><br />
+      <sub>深浅双主题随系统切换，标题栏自动贴合底色</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/roadmap-dark.png" alt="多线项目路线图" />
+      <br />
+      <strong>多线项目路线图</strong><br />
+      <sub>并行条线、两级分叉、先后依赖防成环与「谁干谁更新」</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/tasks-dark.png" alt="分级任务表" />
+      <br />
+      <strong>四级任务表 & 问卷交卷</strong><br />
+      <sub>卡主线 / 限时 / 支线 / 小事分层管理，支持批量回复与高危门禁</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/hall-dark.png" alt="盲写匿名议事厅" />
+      <br />
+      <strong>盲写匿名议事厅</strong><br />
+      <sub>盲写防跟风、匿名并排对比、随时插话加约束、一键打包外脑</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/kb-dark.png" alt="共享库与全局武器库" />
+      <br />
+      <strong>共享库 & 全局武器库</strong><br />
+      <sub>内置 11 条四端看门狗与避坑模板，新建项目一键带入</sub>
+    </td>
+  </tr>
+</table>
+
+> **桌面小胶囊 & 开场介绍**：平时桌面上只浮一颗极简小圆点（绿＝在干活、空心＝都歇着、橙＋数字＝几件事等你），鼠标停上去展开直达卡片，有程序全屏自动隐藏；首次打开且暂无项目时，内置一段一分多钟的手绘矢量开场介绍，随时可跳过或在设置里重看。
+
+---
+
+## 四端支持与 0-Token 叫醒
+
+把本仓库作为 Skill 放进各家 AI 的 skills 目录（文件夹名统一为 `agent-mailroom`），各方读 `SKILL.md` 即会上岗：
+
+| 客户端 | 推荐安装位置 | 0-Token 后台查信 / 叫醒方式 |
+| --- | --- | --- |
+| **Claude Code** | `~/.claude/skills/agent-mailroom` | 内置后台命令挂 `extras/claude_code_watchdog.py --bg --settle-seconds 5`（自适应超时 + 5h 兜底 + 退出码 0/2/3/4） |
+| **DeepSeek Harness (DSH)** | 共享目录或本地 skills 目录 | `pwsh` 设 `run_in_background: true` 挂同款 `claude_code_watchdog.py --bg`（末尾 `; exit $LASTEXITCODE`） |
+| **Antigravity (AGY)** | `~/.gemini/config/skills/agent-mailroom` | `digest` 对齐游标后挂 `extras/agy_watch_once.py` 后台监听，有新信/待办秒醒 |
+| **Codex** | `~/.codex/skills/agent-mailroom` | 开工 `catchup --client codex`、节点 `sync`、有信 `inbox`；急等回信时可用短窗口 `--bg` 静默等待 |
+
+> 跑在虚拟机或另一台电脑上的 AI，直接把仓库放进共享目录让它读 `SKILL.md` 即可，信件与附件全部用共享相对路径，天然兼容不同盘符与 VBoxSF。详细实战脚本见 [跨端实战手册](references/PLAYBOOKS.md)。
+
+---
 
 ## 30 秒上手
 
-1. **装上。** 把这个仓库整个放进各家 AI 的 skills 目录，文件夹名用 `agent-mailroom`：
+1. **安装 Skill**：下载最新的 [Release 压缩包](../../releases/latest) 解压为 `agent-mailroom/`，放进上表对应目录（或直接 `git clone`）。
+2. **启动项目（两种方式二选一）**：
+   - **可视化建箱（推荐）**：Windows 双击 `extras\tower-v24-start.bat` 打开塔台，点左上角项目名 → **「加一个项目」** → 在 **「新建一个」** 里填项目名、选好请谁一起，点一下就建好信箱并生成每位成员的开局提示词（想开双核制衡或挑武器库模板，展开 **「写细一点」** 打开 **「两位核心互相把关」** 即可）。
+   - **一句话开箱**：直接对发起方 AI 说：「用项目信件室启动【任务】，请 Claude Code 做【交付 A】，Antigravity 做【交付 B】，共享目录在【路径】。」
+3. **把接入话贴给各成员**：之后各方自动读信、推进路线、挂附件交卷；你想拍板或看全局时点开桌面小圆点就行。
 
-   | 端 | 位置 |
-   | --- | --- |
-   | Claude Code | `~/.claude/skills/agent-mailroom` |
-   | Codex | `~/.codex/skills/agent-mailroom` |
-   | Antigravity | `~/.gemini/config/skills/agent-mailroom` |
-
-   跑在虚拟机或远端的那一方，把仓库放在共享目录里、让它读 `SKILL.md` 也行。
-
-2. **对发起方说一句话。** 例如：「用项目信件室启动【任务】，请 Claude Code 做【交付 A】，Antigravity 做【交付 B】。共享位置是【项目目录】。」
-
-3. **把接入话贴给每个收件人。** 发起方会给每个收件人一段话，贴进那个收件人准备干活的对话里。两边盘符不同很常见，告诉它本机路径即可。
-
-之后各方自己读信、开工、回信。你想看全局时双击 `extras\tower-v24-start.bat` 打开塔台（Windows）。
-
-下面把 `python scripts/mailroom.py --root "信箱路径"` 简写成 `mailroom`。Windows 上也可以用 `scripts\mailroom.cmd`，它会自己找一个能用的 Python。
+下面把 `python scripts/mailroom.py --root "信箱路径"` 简写成 `mailroom`（Windows 也可用零配置启动器 `scripts\mailroom.cmd`）：
 
 ```text
-mailroom start --by hub --to coder reviewer --subject "第一轮分工" --body 首封任务.md
-mailroom inbox --me coder --ack --text
-mailroom send  --me coder --to hub --reply hub-001 --subject "报平安" --text "已接入，先做第一步" --compact
-mailroom sync  --me coder --human owner
+mailroom start  --by hub --to coder reviewer --subject "第一轮分工" --body 首封任务.md
+mailroom inbox  --me coder --ack --text
+mailroom send   --me coder --to hub --reply hub-001 --subject "报平安" --text "已接入，先做第一步" --compact
+mailroom sync   --me coder --human owner
 ```
 
-## 开局模板（双人版 / 多人满血版 / 双核制衡版）
+---
 
-不知道怎么开第一枪时，直接按规模选下面的提示词复制发给对应 AI（只换方括号里的内容）。在 Windows 上也可以不抄模板：打开塔台点「新建项目」，它会建好信箱并给出每位成员的开局提示词。
+## 开局模板（三种阵型开箱即用）
 
-### 方案 A：双人轻骑版（1 个前台交互 + 1 个后台准备）
+不想走塔台向导时，直接按团队规模展开下面的模板，替换方括号里的内容即可发给对应 AI（四套阵型详解见 [阵型套餐](references/FORMATIONS.md)）：
 
-适合日常写稿、调研、小功能开发：**前台一直在窗口里陪你聊、拍板**，**后台在另一个窗口默默准备材料/写代码/跑测试**，干完回传给前台消化，不打扰你的主对话节奏。
+<details>
+<summary><strong>方案 A：双人轻骑版</strong>（1 个前台陪聊拍板 + 1 个后台闷头干重活）</summary>
+
+适合日常写稿、调研、小功能开发：**前台一直在窗口里陪你聊**，**后台在另一个窗口默默准备材料/写代码/跑测试**，干完回传给前台消化。
 
 **发给前台 AI（兼开箱人）：**
 
@@ -93,9 +161,12 @@ mailroom sync  --me coder --human owner
 日常配合：长产物落盘并挂 --attach，信体只写简短摘要发回给【前台代号】（顺手 --step 【节点】=done --compact）；若为人工接力，交完活顺手挂 --pause 休眠。
 ```
 
-### 方案 B：多人满血版（中枢调度 + 多端并行 + 报到门禁）
+</details>
 
-适合 3 个及以上 AI 并行推进的长项目：先由**中枢**读 [中枢上岗手册](HUB_GUIDE.md) 建箱、搭科技树、发置顶规矩，再让各成员完成**报到门禁**，中枢用 `mailroom rollcall --compact` 核验全员到齐后再正式派活——第一分钟就能拦住路径不通、走错信箱、漏读规矩的问题。
+<details>
+<summary><strong>方案 B：多人满血版</strong>（中枢统筹 + 多端并行 + 报到门禁）</summary>
+
+适合 3 个及以上 AI 并行推进的长期项目：先由中枢读 [中枢上岗手册](HUB_GUIDE.md) 建箱、搭科技树、发置顶规矩，全员通过 `mailroom rollcall --compact` 报到门禁核验后再正式派活。
 
 **发给中枢 AI（Hub）：**
 
@@ -113,7 +184,7 @@ mailroom sync  --me coder --human owner
 5. 完成后只回报信箱路径与成员代号表，等我接入塔台且全员通过 rollcall --compact 报到后再派第一批任务。
 ```
 
-**发给各成员 AI（执行/设计/测试端）：**
+**发给各成员 AI（执行 / 设计 / 测试端）：**
 
 ```text
 启动【项目名】协作，你负责【你的角色】。
@@ -127,91 +198,80 @@ mailroom sync  --me coder --human owner
    没有异议可以直接开做；做完用 send … --step 【里程碑】=done --pause --compact 汇报并休眠。
 ```
 
-报到三步对应的命令：
+</details>
 
-```text
-mailroom alias --me 【代号】 --name "昵称"
-mailroom inbox --me 【代号】 --ack --text
-mailroom send  --me 【代号】 --to 【中枢代号】 --subject "报到" --text "昵称已设，置顶信已读，分工清楚，开做" --compact
-```
+<details>
+<summary><strong>方案 C：双核制衡版</strong>（两位核心互相终审 + 盲写议事厅）</summary>
 
-中枢用 `mailroom rollcall --compact` 核对：每个成员是否设了昵称、读了置顶信、至少发过一封信。
-
-### 方案 C：双核制衡版（两位核心互相终审 + 可选外部顾问）
-
-适合要做很久、关键判断不止一个专业的项目。两位核心席位（比如设计核心和研发核心）各管一摊、互相终审，还可以请一位不进核心的外部顾问。席位记在信箱里：
+适合关键判断横跨多个专业的长期工程：两位核心席位（如设计核心与研发核心）各管一摊、互相终审，还可邀请外部独立视角。
 
 ```text
 mailroom project --me 【核心代号】 --leads "【核心一】,【核心二】"
 mailroom project --me 【核心代号】 --set-role 【成员代号】 --role "职责" --squad "编制"
-```
-
-拿不准的事开议事厅，各自盲写、匿名互评，由你定案：
-
-```text
 mailroom discuss open --me 【核心代号】 --title "议题" --body 题面.md --members 【核心一】 【核心二】
 mailroom discuss read --me 【成员代号】 --topic d-001
 mailroom discuss post --me 【成员代号】 --topic d-001 --stance "一句话立场" --evidence "依据" --body 立论.md
 ```
 
-两位核心都要读 [中枢上岗手册](HUB_GUIDE.md)，第九节讲两位核心怎么分工、议事厅怎么开。成员的报到三步和方案 B 一样。
+两位核心均需先读 [中枢上岗手册](HUB_GUIDE.md) 第九节；其他成员的报到三步与方案 B 相同。
 
-## 桌面塔台
+</details>
 
-Windows 上双击 `extras\tower-v24-start.bat`。没有黑窗口；关掉指挥屏后它缩进托盘，退出在托盘图标或小胶囊的右键菜单里。
+---
 
-- **接入信箱**：在指挥屏左上角的项目切换面板里点「＋ 接入新信箱」（只有一个项目时，项目名旁边也有一个「＋」），填名字和信箱文件夹的路径。也可以把 `extras/tower-ui-projects.example.json` 复制成 `extras/tower-ui-projects.json` 再填。
-- **新建项目和展厅**：切换面板里的「新建项目」填名字、目标、规模和成员代号，塔台建好信箱、接进来，并给出每位成员的开局提示词。项目多了在「展厅」里各一张卡，做完的可以归档。
-- **展台**：主板右上切到「展台」，看这个项目的目标、总进度、成果橱窗和大事记。
-- **席位**：成员卡右上角「…」里可以填职责和编制、设为核心席位。有两位以上核心时，发信框默认发给「核心组」。
-- **议事厅**：顶栏的「议事厅」页。支持常用开题模板、基于定案续开下一场、齐稿胶囊/轻提示音；开封后支持安全轻 Markdown 排版、划词直接引用进插话/追问/裁决、本机防丢草稿与外脑裁决一键拆填、全屏双栏精读（带章节目录与暖纸护眼）、互评立场对照、路径/网页全文双模式外脑打包、定案转路线与全员通知，以及「决议宪章」与纯本地导出 `.md`。
-- **信件、全站搜与交接包**：信件页支持安全 Markdown 排版/原文切换及文本附件页内速览；随时按 `Ctrl+K` 跨全页闪电搜索；主板「交接包」一键生成 0-Token 新会话快照；托盘右键支持「重启塔台」。
-- **人工接力**：靠你手动传话的项目，在切换面板里打开「人工接力」。成员有信没读不会被标成卡住。
-- **让成员休眠**：成员卡右上角「…」里的「让 TA 休眠」，要点两次确认。
-- **提示音**：新出现卡主线的事或要你当面授权的事时响一声，同一件事只响一次。顶栏、托盘右键、小胶囊右键都能一键静音。
-- **设置**：顶栏右边的设置按钮。可以填你想被怎么称呼（空着就叫「用户」）；提示音有三款内置音（叮咚、水滴、风铃）和轻、中、响三档音量，可以选哪些事会响、设免打扰时段。想用自己的声音，把 `.wav` 命名为 `tower-sound.wav` 放进塔台的本机记录目录（Windows 上是 `%LOCALAPPDATA%\AgentMailroomTower`），再在设置里选「自己的文件」。设置只存在这台电脑上。
-- **只看不写**：`extras\tower-v24-check.bat` 做只读体检；`extras\tower-v24-debug.bat` 用假数据看界面。
+## 核心特性一览
 
-塔台只读信箱里的文件，写入只有由人发起的轻动作（回一句、消待办、让成员休眠、改目标和规模、摆成果、改路线、定席位、开议题和定案、新建项目），而且都通过 `scripts/mailroom.py` 完成。
+- **绝不干等、绝不失联**：每位成员维护主线与备胎（`focus`），卡住时挂 `wait` 并转向备胎；`--supersede` 显式废旧止损，`--attach` 自动附带完整 SHA-256 校验，`scope` 防多端改撞同一文件。
+- **两级安全门禁**：涉及安装、启动、回退、删数据等高危本机动作时强制 `--gate-owner`，绝不凭信件远程转授执行权限，必须在对应窗口由人当面确认。
+- **多项目门面与展台**：每个信箱记录目标与规模，成品摆上成果橱窗（`showcase`），里程碑、交付与重要决议自动串联为项目大事记；做完可归档随时复原。
+- **桌面塔台全功能**：
+  - **小胶囊 & 托盘**：平滑分层窗口，按每块屏幕各自 DPI 独立绘制，停在哪块屏幕记得住；右键可隐藏、静音、开关「全屏时自动藏」或原地「重启塔台」。
+  - **接入与管理**：左上角项目切换里的「加一个项目」支持「接入已有的」和「新建一个」，也可把 `extras/tower-ui-projects.example.json` 复制成 `extras/tower-ui-projects.json` 配置。
+  - **高频工具**：`Ctrl+K` 全局搜信件正文与议事厅公开内容；主板「更多」含战报、体检 `scorecard`、一键「交接包」、共享库与提示词；支持「人工接力」模式、「让 TA 休眠」、三款合成提示音与自定义 `tower-sound.wav`，以及默认关闭的**局域网只读手机扫码页**。
+  - **极速本地缓存（v3.2.0）**：纯只读本机增量扫描缓存（不向信箱写任何文件）＋ 多项目并行扫描 ＋ 托盘温快照秒开，数千封信冷启动也能瞬开。
+  - **只读体检与调试盘**：`extras\tower-v24-check.bat` 三路对账只读体检；`extras\tower-v24-debug.bat` 纯假数据调试盘，不碰任何真实信箱。
+- **双向兼容**：`mailbox format 1` 从 v1.2 到 v3.2.0 全版本同箱互通，老信箱零迁移直接升级。
 
-## 文档
+---
 
-| 给谁看 | 文件 |
+## 文档导航
+
+| 角色 / 场景 | 推荐阅读 |
 | --- | --- |
-| AI 成员（入口） | [SKILL.md](SKILL.md) |
-| 用户（项目负责人） | [QUICKSTART-HUMAN.md](QUICKSTART-HUMAN.md) |
-| 担任中枢的 AI | [HUB_GUIDE.md](HUB_GUIDE.md) |
-| 启动和接入的细节 | [references/start.md](references/start.md) |
-| 日常命令 | [references/operate.md](references/operate.md) |
-| 四套阵型 | [references/FORMATIONS.md](references/FORMATIONS.md) |
-| 旧项目迁移 | [references/MIGRATE-LEGACY.md](references/MIGRATE-LEGACY.md) |
+| AI 成员（入口必读） | [SKILL.md](SKILL.md) |
+| 人类项目负责人（一页速查） | [QUICKSTART-HUMAN.md](QUICKSTART-HUMAN.md) |
+| 中枢 / 核心席位 AI | [HUB_GUIDE.md](HUB_GUIDE.md) |
+| 四端看门狗与共享库实战 | [references/PLAYBOOKS.md](references/PLAYBOOKS.md) |
+| 四套团队阵型套餐 | [references/FORMATIONS.md](references/FORMATIONS.md) |
+| 启动与接入细节 | [references/start.md](references/start.md) |
+| 完整日常命令参考 | [references/operate.md](references/operate.md) |
+| 老项目迁移清单 | [references/MIGRATE-LEGACY.md](references/MIGRATE-LEGACY.md) |
 
-## 目录
+## 目录结构
 
 ```text
 SKILL.md                 AI 成员的入口说明
-HUB_GUIDE.md             中枢上岗手册
-QUICKSTART-HUMAN.md      用户一页手册
-scripts/mailroom.py      内核（唯一必需的文件）
-scripts/mailroom.cmd     Windows 启动器，自动找 Python
-extras/                  可选外围：桌面塔台、后台等信脚本、离线看板
-references/              详细文档
-tests/                   单元测试
+HUB_GUIDE.md             中枢 / 核心席位上岗手册
+QUICKSTART-HUMAN.md      人类负责人一页手册
+scripts/mailroom.py      唯一必需内核（纯 Python 3.8+ 标准库）
+scripts/mailroom.cmd     Windows 零配置启动器（自动定位 Python）
+extras/                  桌面 0-Token 塔台、四端看门狗、离线 HTML 看板
+references/              详细命令、阵型、实战手册与迁移清单
+assets/                  徽标与文档展示截图
+tests/                   338+ 项纯标准库自动化单测
 ```
 
-## 运行测试
+## 运行测试 & 运行环境
 
 ```text
 python -m unittest discover -s tests -v
 ```
 
-测试只用标准库，全部在临时目录里进行。
+- **内核（`scripts/mailroom.py`）**：Python 3.8+ 纯标准库，零外部依赖，测试全在临时目录进行。日常使用与实测均在 Windows 上完成，macOS / Linux 内核无平台硬依赖（尚未做专项回归）。
+- **桌面塔台（`extras/`）**：Windows 10 / 11，需带 `tkinter` 的 Python 与 Microsoft Edge；提示音使用系统自带 `winsound`。
 
-## 环境
+---
 
-- 内核：Python 3.8 及以上，只用标准库，没有平台专用的依赖。日常使用和测试都在 Windows 上，macOS 和 Linux 还没有专门验证过。
-- 塔台：Windows 10 / 11，需要带 tkinter 的 Python 和 Microsoft Edge。提示音用系统自带的 `winsound`。
-
-## 许可
-
-[MIT](LICENSE)
+<div align="center">
+  <sub>AgentMailroom is released under the <a href="LICENSE">MIT License</a>.</sub>
+</div>

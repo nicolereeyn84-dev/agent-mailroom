@@ -249,6 +249,7 @@ function smallRoute(P){   // 两个做完、一个进行中（带到点时间）
 
 /* ---------- 顶替页面的接口 ---------- */
 window.towerMock=function(name,body){
+  if(D.wait&&name==='state')return D.wait.then(()=>{D.wait=null;return api('state');});
   if(!D.on)return undefined;
   const path=name.split('?')[0],q=new URLSearchParams(name.split('?')[1]||''),P=proj(Math.min(D.np-1,body?+body.p||0:+(q.get('p')||0)));
   if(path==='state')return vm();
@@ -392,7 +393,7 @@ function panel(){
   const P=D.P,cnt=t=>P.tasks.filter(x=>x.tier===t).length;
   box.className='dbg'+(D.fold?' fold':'');
   box.innerHTML='<div class="dbg-h">调试盘<small>'+(D.on?'假数据，不碰真信箱':'真数据，只读')+'</small><button data-d="fold" title="收起 / 展开">'+(D.fold?'＋':'—')+'</button></div><div class="dbg-b">'+
-    '<div class="dbg-r"><em>数据</em>'+btn('on','1','模拟',D.on)+btn('on','0','真实（只读）',!D.on)+btn('replay','1','重播入场动效')+'</div>'+
+    '<div class="dbg-r"><em>数据</em>'+btn('on','1','模拟',D.on)+btn('on','0','真实（只读）',!D.on)+btn('replay','1','开场介绍')+btn('wait','1','正在读信箱（9 秒）')+'</div>'+
     (D.on?
     '<div class="dbg-r"><em>一键场景</em>'+btn('pre','calm','平静')+btn('pre','one','一件等你')+btn('pre','three','三件等你')+btn('pre','stuck','有人卡住')+btn('pre','six','六种状态')+'</div>'+
     '<div class="dbg-r"><em>规模</em>'+step('n','成员',P.ms.length)+[3,6,12,30].map(n=>btn('nset',n,n+' 人',P.ms.length===n)).join('')+'</div>'+
@@ -418,6 +419,8 @@ function act(d,v){
   const P=D.P;
   if(d==='fold'){D.fold=!D.fold;panel();return;}
   if(d==='replay'){if(typeof intro==='function')intro();return;}
+  /* 假装信箱很大：9 秒里读不到，正好看完"正在读信箱"和 6 秒后补的那一句 */
+  if(d==='wait'){if(D.wait)return;D.wait=new Promise(r=>setTimeout(r,9000));VM=null;fails=0;render();load();return;}
   if(d==='on')D.on=v==='1';
   else if(d==='pre')PRE[v]();
   else if(d==='n'){P.topics=null;setN(P.ms.length+ +v);}

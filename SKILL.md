@@ -1,11 +1,11 @@
 ---
 name: agent-mailroom
-description: 为共享项目中的多个 AI 聊天建立持久文件信箱，或处理其中的投信、按收件人查信、读回、待回、置顶快照、分层任务、项目路线与成果账本、增量战报、交接、协作复盘和收官。适合 Codex、Claude Code、Antigravity（AGY）等端通过同一共享目录异步协作。
+description: 为共享项目中的多个 AI 聊天建立持久文件信箱，或处理其中的投信、按收件人查信、读回、待回、置顶快照、分层任务、项目路线与成果账本、增量战报、交接、协作复盘和收官。适合 Codex、Claude Code、Antigravity（AGY）、DeepSeek Harness（DSH）等端通过同一共享目录异步协作。
 ---
 
-# 项目信件室（v3.1.0）
+# 项目信件室（v3.2.0）
 
-几个各自独立的 AI 对话（Codex、Claude Code、AGY 等）做同一个项目时，用一个共享文件夹当信箱：问题、回答、决定都写成信落成文件。各方可以在不同机器、不同盘符、不同时间在线。
+几个各自独立的 AI 对话（Codex、Claude Code、AGY、DSH 等）做同一个项目时，用一个共享文件夹当信箱：问题、回答、决定都写成信落成文件。各方可以在不同机器、不同盘符、不同时间在线。
 
 目标只有一条：**提效且保质、不返工、少打扰**。为此有两条底线——**绝不干等**、**绝不失联**。
 
@@ -44,12 +44,12 @@ description: 为共享项目中的多个 AI 聊天建立持久文件信箱，或
 - **把“等用户”按轻重缓急分级上台（上不上台与吵不吵人解耦）**：凡是需要用户拍板、过目或顺手操作的事，**禁止只在聊天框里口头列清单**，按场景二选一上台并附带 **`--priority {blocking,timed,normal,low}`**、可选 **`--due <ISO时间>`** 与 **`--via {tower,window}`**（缺省 `tower`，带 `--gate-owner` 自动强制为 `window` 且不可降级）：
   - **发信顺手请示**：`mailroom send ... --need-human "去哪个窗口做什么 / 一句话选项" [--options "选项A|选项B"] [--priority ... --due ... --via ...]`（`--options` 可重复传，按顺序与 `--need-human` 一一对应，塔台自动渲染为问卷式可点选项胶囊）；办结用 `mailroom resolve-human --id <信ID>` 或下封信 `--resolves <信ID>`；
   - **独立挂等待**：`mailroom wait --me <代号> --key <键名> --on owner --need "事项" [--priority ... --due ... --via ...]`；办结用 `mailroom close --key <键名>`（用户或中枢代关可加 `--of <创建者>`）。
-  - **只有 `blocking` 会让桌面胶囊亮灯提醒**；其余（限时/推进支线/顺手小事）安静进入独立「任务表」，不吵人也不因疏忽空转。
+  - **桌面胶囊只为三种事变橙**：`blocking`、过了 `--due` 还没回的、议事厅轮到用户的；其余安静进「任务表」，不吵人也不因疏忽空转。
   - **重要提醒防沉底**：发信加 **`--important`**，塔台在「给我的」顶上钉一条细带，直到用户手动点「已阅」才收起。
 - **项目路线（结构归核心/用户，状态归干活的人）与真实成果账本（`roadmap` + `send --done`）**：
   - **真实成果**：任何成员交付可验收成果时，在 `send` 顺手加 **`--done "一句话成果"`**（可重复），自动汇总进成果账本（与 `pool-done` 合并），免去口头复盘；
   - **路线自律（Own Your Step）**：主线/子线结构由核心席位或用户在塔台统筹维护，**每位成员名下节点的推进状态由自己顺手维护**——开工前设 `active`，交付发信顺手带 `--step 节点=done --done "成果"`。`inbox --text`（有信时）、`catchup` 和 `sync` 会自动附带 `[我的路线]` 提醒；发 `--done` 或切 `--on idle` 但忘了 `--step` 时 `send` 也会温和提醒（不阻断）。
-  - **多线轨道图与全量编辑**：`mailroom roadmap` 维护阶段一句话（`--summary`）、并行条线与两级分叉小线（`--track` / `--parent` / `--from`）、里程碑四态（`--status`、`--due`、`--note` 上限 200 字、`--owner` 上限 40 字）、跨线先后依赖（`--after`）、迁回未归线（`--clear-track`）与排序（`--order` / `--track-order`）；删节点或删线自动清理残留依赖与归属。**归用户的里程碑统一写 `--owner owner`**（细节放 `--note`），方便塔台在路线页与展厅全局总控条一键聚焦。
+  - **多线轨道图与全量编辑**：`mailroom roadmap` 维护阶段一句话（`--summary`）、并行条线与两级分叉小线（`--track` / `--parent` / `--from`）、里程碑四态（`--status`、`--due`、`--note` 上限 200 字、`--owner` 上限 40 字）、跨线先后依赖（`--after`）、迁回未归线（`--clear-track`）与排序（`--order` / `--track-order`）；删节点或删线自动清理残留依赖与归属。**归用户的里程碑统一写 `--owner owner`**（细节放 `--note`），塔台才认得出哪一步轮到用户。
 - **成员昵称（ID 与展示名解耦）**：底层信件保留简短代号，各端可用 **`mailroom alias --me <代号> --name "简称"`** 自取可读昵称（每端独立 `alias.json`，0 冲突）。
 
 ## v3.0：长期项目的档案、成果橱窗、席位与议事厅
@@ -66,9 +66,9 @@ description: 为共享项目中的多个 AI 聊天建立持久文件信箱，或
 
 - **项目共享库（`mailroom kb`）**：把实战里磨出来的看门狗配置、实用脚本、环境避坑、玩法手册与团队约定沉淀在 `mailbox/kb/`（与 `mailbox format 1` 100% 向后兼容；与 `showcase` 门面、`pin` 快照严格分工）。
   - **录入与迭代**：`mailroom kb add --me <代号> --title "…" --kind watchdog|tool|pitfall|playbook|convention --summary "一句话摘要" [--for claude-code,codex|all] [--text "…" | --body 文件] [--file 共享相对路径] [--supersede kb-001] [--pin]`（带 `--file` 自动记录完整 SHA-256；`--supersede` 自动归档旧版防垃圾堆积）。
-  - **零膨胀按需发现**：`mailroom catchup --me <代号> [--client claude-code|codex|agy] --ack` 自动吐出极简 1 行 `[共享库索引]`（最多 8 条，绝不展开正文）；按需 `mailroom kb get --id kb-001 --text --verify` 拉全文并校核文件 SHA-256（哈希变化时顶部打红字警告）。
+  - **零膨胀按需发现**：`mailroom catchup --me <代号> [--client claude-code|dsh|codex|agy] --ack` 自动吐出极简 1 行 `[共享库索引]`（最多 8 条，绝不展开正文）；按需 `mailroom kb get --id kb-001 --text --verify` 拉全文并校核文件 SHA-256（哈希变化时顶部打红字警告）。
   - **活水验真与淘汰**：别人跑通后执行 `mailroom kb verify --me <代号> --id kb-001 --note "实测环境"`（文件被篡改时拒绝验真）；过时条目用 `mailroom kb deprecate --me <代号> --id kb-001 [--reason "…"]`（支持 `--restore`）。
-- **塔台「共享库」＋ 本机「全局武器库」**：主板顶栏可进「共享库」、展厅顶栏可进「全局武器库」（存于塔台本机状态目录，与开源发版物理隔离；内置开源跨端开箱模板）；支持项目 ↔ 全局双向流转，晋升时自动扫描并高亮本机绝对路径/内网 IP 提供一键脱敏，并在新建信箱与开局提示词中自动带出匹配条目。
+- **塔台「共享库」＋ 本机「全局武器库」**：主板「更多」可进「共享库」，再切到「全局武器库」（存于塔台本机状态目录，与开源发版物理隔离；内置开源跨端开箱模板）；支持项目 ↔ 全局双向流转，晋升时自动扫描并高亮本机绝对路径/内网 IP 提供一键脱敏，并在新建信箱与开局提示词中自动带出匹配条目。
 
 ## 写信：电报体、精准止损与产物校验
 
@@ -78,7 +78,7 @@ description: 为共享项目中的多个 AI 聊天建立持久文件信箱，或
 - **发新废旧显式止损（`--supersede`）**：新包或新口径取代旧信时，发信加上 **`--supersede <旧信ID>`**（可重复）。下游 `check`/`sync`/`tower` 自动标出“已被新信取代，跳过”，避免把算力浪费在已淘汰旧包上。
 - **发信顺手防撞与刷状态**：
   - `send` 发信前自动做 5ms 防撞提示：如果收件人过去 3 分钟内刚发来未读信，会在 `hints` 提醒一句防错峰撞车；
-  - `send` 支持可选 **`--focus "一句话现状"`** 顺手更新 `focus.json`（推荐 ≤15 字大白话直接说「正在做什么」，不塞信件编号和哈希）；一次性 `check` 与工作态 `focus`（非 `idle`/`done`）会自动打心跳并解冻暂停，休眠态 `focus --on idle` 绝不误解冻 `paused`（静默轮询看门狗传 `check --no-pulse`）；可选用 `mailroom quota` 登记成员余量供指挥屏展示。
+  - `send` 支持可选 **`--focus "一句话现状"`** 顺手更新 `focus.json`（推荐 ≤15 字大白话直接说「正在做什么」，不塞信件编号和哈希）；一次性 `check` 与工作态 `focus`（非 `idle`/`done`）会自动打心跳并解冻暂停，休眠态 `focus --on idle` 绝不误解冻 `paused`（静默轮询看门狗传 `check --no-pulse`）；可选用 `mailroom quota` 登记成员余量，显示在塔台的成员卡上。
 - **纯无损省额度合步命令（v2.5 核心提效，不降质、砍掉 75%～80% 通信往返）**：
   - **收信一锅端**：`mailroom inbox --me <代号> --ack --text`（1 次命令合并 `check` + 批量 `read --ack --text` + 置顶/等待提醒，自动跳过 `--supersede` 废信，两阶段交付后签收 0 误签，默认限 5 封 / 6000 字防爆屏，空箱只吐 `NO_MAIL`）；
   - **交卷一锅端**：`mailroom send` 支持短电报内联 **`--text "短正文"`**（原样保真不写临时文件，换行需显式 `--escape-newlines`）、同时 **`--on <lane>`** 切工作态、**`--step <key>=<status>`**（跨进程锁安全推路线）、**`--pause`** 收工休眠与 **`--compact`** 极简一行回执（自带 `rev` CAS 幂等防重放回滚）；
@@ -90,19 +90,20 @@ description: 为共享项目中的多个 AI 聊天建立持久文件信箱，或
 
 - **按环境客观调查分工（`doctor --env`）**：不要主观预设哪端慢或哪端在虚拟机——开局可让各端跑一次 `mailroom doctor --redact --env`，客观汇报 CPU 核数、可用内存、共享盘 64KB 读写耗时与是否合成 inode，把重型全套跑测交给算力与内存充裕的节点。对外贴诊断时一律加 `--redact` 隐藏本机绝对路径。
 - **主线 + 备胎（`focus`）与软硬等待（`wait`）**：真被端间阻塞时挂 `wait` 并切去干备胎；带默认值的软请示加 `--default "…" --ttl 30` 到点自动归档。
-- **按角色分级唤醒（告别盲目空扫）**：
-  - **Claude Code**：首选内置后台命令直接挂 `extras/claude_code_watchdog.py --bg`（免配 hooks，v3.1.0 自适应超时 3× 实测耗时、300 分钟兜底、默认 `--wake-on-existing` 防漏缝、支持 `--ignore` / `--settle-seconds` / `--stop` / `--status`，退出码区分 `0` 到点、`2` 来信、`3` 连续失败、`4` 被顶掉；详见 [跨端实战手册](references/PLAYBOOKS.md)），也兼容传统事件钩子与 `--also-watch`；
-  - **AGY（反重力）**：用 0-Token 事件唤醒脚本 `extras/agy_watch_once.py` 挂后台（v3.1.0 支持 `--timeout 120` 与超时重试），平时零消耗、只在有新信 / 人类待办 / 停摆超时时秒醒；
-  - **Codex**：干完一小步顺手 `sync`，大件等待期按需查信。
-- **桌面 0-Token 塔台（`extras/tower-v24-start.bat`）**：常驻 28px 跨虚拟桌面胶囊（右键支持「隐藏/显示悬浮胶囊」，隐藏后托盘/扫描/提示音与指挥屏照常运行）+ 右下角系统托盘（支持右键「重启塔台」原地刷新版本），顶栏项目面板内置「新建信箱 / 拿开局提示词」（一键建箱或复制零路径门槛建箱提示词给 AI），展开 Edge 指挥屏：**展厅**（顶栏「全项目正在等你」全局总控条跨项目直达）、**主板**（含「等信已到期」温和标示、0-Token「近期战报（24h/72h/7天）」「协作体检（scorecard）」「交接包」与多行可标重要的发信栏）、**决策收件箱（任务表）**（支持当前项目 / 全部项目聚合议会待办 + 全层级任务 + 未阅重要信，所有层级原位展开为带附件页内速览的**问卷式回复卡片**，自动解析多题/二选一选项或读取 `--options`，支持单题直答与「一键全部交卷」，放开普通 `--via window` 直答与本机高危 `--gate-owner` 二次确认，交卷后自动汇报谁在线已送达、谁休眠需一键复制唤醒口令）、**路线轨道图**（科技树/列表/快编大纲三视图，全量增删改排序、主线/子线编辑、可视化防环前置点选、旧信箱一键加入编辑、滞后提醒与一键复制刷新指令）、**议事厅**（窄屏不溢出的「外脑 / 导出 ▾」折叠菜单、2000 字最终决议上限、安全轻 Markdown、划词引用进插话/点名追问/收入裁决、多行插话框、本机防丢草稿与外脑裁决一键拆填、全屏双栏精读+目录导航+暖纸护眼、互评立场对照、齐稿胶囊/轻提示音、续开下一场与开题模板、路径/网页全文双模式外脑打包、定案联动完步与转路线/全员通知、决议宪章与纯本地导出 `.md`）、**信件页**（安全 Markdown 排版/原文切换、文本附件页内速览）、**全局 `Ctrl+K` 闪电检索**，以及设置里默认关闭、按需显式开启的**局域网只读手机伴侣（纯离线二维码扫码，硬拒绝一切写请求）**。
+- **按角色分级唤醒（告别盲目空扫，四端实测口径）**：
+  - **Claude Code**：首选内置后台命令直接挂 `extras/claude_code_watchdog.py --bg --settle-seconds 5`（免配 hooks，自适应超时 3× 实测耗时、300 分钟兜底、默认 `--wake-on-existing` 防漏缝、v3.2.0 规范化 `--root` 路径哈希、支持 `--ignore` / `--stop` / `--status`，退出码区分 `0` 到点、`2` 来信、`3` 连续失败、`4` 被顶掉；详见 [跨端实战手册](references/PLAYBOOKS.md)），也兼容传统事件钩子与 `--also-watch`；
+  - **DeepSeek Harness (DSH)**：用 `pwsh` 工具设 `run_in_background: true` 挂同款 `extras/claude_code_watchdog.py --bg --settle-seconds 5`（末尾必须 `; exit $LASTEXITCODE`、不写 `2>&1`），作业 exit 2 的完成通知会自动给空闲会话开新回合；工作区外信箱需先确认文件写入策略放行；
+  - **AGY（反重力）**：先用 `digest --cursor <外部游标>` 对齐游标，再用 0-Token 事件唤醒脚本 `extras/agy_watch_once.py` 挂后台（默认 `--timeout 120` 与超时重试），平时零消耗、有新信 / 人类待办 / 停摆超时即秒醒；
+  - **Codex**：日常开工 `catchup --client codex`、节点 `sync`、有信 `inbox`；确实卡在急等回信时，可在本轮内用短窗口 `--bg --poll-seconds 5 --poll-minutes 2` 配合 `write_stdin` 静默等待（不保证结束本轮后跨轮自动唤醒），收工务必先 `--stop` 再 `--on idle --pause`。
+- **桌面 0-Token 塔台（`extras/tower-v24-start.bat`）**：桌面上一个小圆点（只显示最急的一样，停上去看是哪几件，点了直达；全屏时自己让开；右键能藏起、重启、退出）加托盘图标，点开是塔台窗口：**主板**（最急的一件事、成员卡、「等信已到期」提示；「更多」里有战报、体检 `scorecard`、交接包、共享库、提示词）、**展台**（成果橱窗、大事记）、**任务表**（当前或全部项目，用户答的事都在这儿；多题和选项自动拆成可点的，也读 `--options`；普通 `--via window` 的可以直接答，高危 `--gate-owner` 只能在本机二次确认；发完汇报谁已收到、谁要去叫醒）、**路线**（改状态、加步骤、排序、先后关系、复制体检清单、滞后时给刷新指令）、**议事厅**（盲写、匿名、分轮、引用、外脑、模板、定案转步骤和全员通知、通读和导出 `.md`；决议上限 2000 字）、**信件**（排版或原文、文本附件）、**全部项目**（新建、接入、归档、人工接力）、**`Ctrl+K` 搜索**，以及默认关闭的**手机只读页**（同一 Wi-Fi 扫码，拒绝一切写请求）。新建项目时用户可以直接在塔台建，也可以把建箱提示词复制给 AI。
 - **收官与复盘（`scorecard`）**：收官时按顺序「关真定时器/拆钩子 → `focus --on idle` → `mailroom pause`」，再跑一次只读 `mailroom scorecard` 自动吐出各端发信量、电报体遵守度、附件数与读信中位/P90 延迟。
 
-## 目录结构（v3.1.0）
+## 目录结构（v3.2.0）
 
 - **内核（必需）**：`scripts/mailroom.py`（纯 Python 3.8+ 标准库，不联网，v1.2 / v2.0 / v2.1 / v2.3 / v2.4 / v2.5 / v2.6 同箱双向兼容）+ Windows 零配置启动器 `scripts/mailroom.cmd`。
 - **可选外围（`extras/`）**：
   - `extras/tower-v24-start.bat` / `tower-v24-check.bat` / `tower-v24-debug.bat`：Windows 一键启动塔台、只读三路对账体检、只读假数据调试盘；
-  - `extras/tower_ui_v24.py` + `tower_shell.py` + `tower_ui_v24.html` + `tower.py` + `tower_ui.py` + `tower_debug.js`：跨多项目 0-Token 塔台（展厅 / 主板与展台 / 任务表 / 轨道图路线页 / 议事厅 / 信件页 / 托盘外壳）；
-  - `extras/claude_code_watchdog.py`：Claude Code 事件钩子与后台等信叫醒（静默轮询自动传 `check --no-pulse`，支持 `--also-watch`）；
+  - `extras/tower_ui_v24.py` + `tower_shell.py` + `tower_ui_v24.html` + `tower.py` + `tower_ui.py` + `tower_debug.js`：跨多项目 0-Token 塔台（全部项目 / 主板与展台 / 任务表 / 路线 / 议事厅 / 信件 / 桌面小胶囊与托盘）；
+  - `extras/claude_code_watchdog.py`：Claude Code / DSH 事件钩子与后台等信叫醒（静默轮询自动传 `check --no-pulse`，v3.2.0 规范化 `--root` 路径哈希，支持 `--also-watch`）；
   - `extras/agy_watch_once.py`：AGY 0-Token 后台事件唤醒监听；
   - `extras/board.html` + `extras/make_board.py`：离线单文件 HTML 网页看板。

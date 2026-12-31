@@ -57,7 +57,7 @@ class TestV310KernelKbAndClosedDiscuss(unittest.TestCase):
         self.td.cleanup()
 
     def test_kb_crud_sha256_verify_supersede_and_catchup_index(self):
-        self.assertEqual(mailroom.VERSION, "agent-mailroom 3.1.0 (mailbox format 1)")
+        self.assertEqual(mailroom.VERSION, "agent-mailroom 3.2.0 (mailbox format 1)")
 
         # Empty KB should not pollute catchup output
         empty_cu = _cli("--root", str(self.box), "catchup", "--me", "coder", "--client", "codex", "--no-pulse").stdout
@@ -181,6 +181,23 @@ class TestV310KernelKbAndClosedDiscuss(unittest.TestCase):
         self.assertIn("kb-004", cu_cc)
         self.assertIn("kb-003", cu_cc)
         self.assertNotIn("kb-002", cu_cc)
+
+        # v3.2.0: dsh is a first-class KB client for add/list/catchup
+        r5 = json.loads(_cli(
+            "--root", str(self.box), "kb", "add", "--me", "hub",
+            "--title", "DSH 后台看门狗",
+            "--kind", "watchdog",
+            "--summary", "DSH pwsh run_in_background 挂 --bg",
+            "--for", "dsh",
+            "--text", "DETAIL_BODY_NEVER_IN_CATCHUP_DSH",
+        ).stdout)["item"]
+        self.assertEqual(r5["for_clients"], ["dsh"])
+        cu_dsh = _cli("--root", str(self.box), "catchup", "--me", "coder", "--client", "dsh", "--no-pulse").stdout
+        self.assertIn(r5["id"], cu_dsh)
+        self.assertIn("kb-003", cu_dsh)
+        self.assertNotIn("kb-002", cu_dsh)
+        self.assertNotIn("kb-004", cu_dsh)
+        self.assertNotIn("DETAIL_BODY_NEVER_IN_CATCHUP_DSH", cu_dsh)
 
     def test_closed_discuss_readonly_for_non_voters_and_to_kb(self):
         # Open blind council with hub & coder ONLY (exec is NOT a participant and NOT a manager)
@@ -381,6 +398,7 @@ class TestV310WatchdogsAndPlaybooks(unittest.TestCase):
         self.assertIn("--bg", txt)
         self.assertIn("--stop", txt)
         self.assertIn("agy_watch_once.py", txt)
+        self.assertIn("DeepSeek Harness (DSH)", txt)
         self.assertIn("mailroom kb", txt)
 
 
@@ -420,6 +438,167 @@ class TestV310TowerBackendGlobalKbAndLan(unittest.TestCase):
         self.assertIn("<LOCAL_IP>", res["redacted"]["summary"])
         self.assertIn("<MAILBOX_PATH>", res["redacted"]["body"])
         self.assertIn("<WORKSPACE_PATH>", res["redacted"]["body"])
+
+    def test_v320_builtin_playbooks_integrity_and_zero_private_leaks(self):
+        self.assertIn("dsh", mailroom.KB_CLIENTS)
+        self.assertIn("dsh", tower_ui_v24.KB_CLIENTS)
+        self.assertEqual(tower_ui_v24.KB_CLIENT_LABELS.get("dsh"), "DSH")
+
+        expected_ids = [
+            "builtin-cc-watchdog",
+            "builtin-dsh-watchdog",
+            "builtin-agy-watch",
+            "builtin-codex-collab",
+            "builtin-win-python",
+            "builtin-large-box",
+            "builtin-cross-machine-paths",
+            "builtin-parallel-edit-guard",
+            "builtin-handoff-3step",
+            "builtin-quota-sleep",
+            "builtin-security-redline",
+        ]
+        got_ids = [x["id"] for x in tower_ui_v24.BUILTIN_PLAYBOOKS]
+        self.assertEqual(len(got_ids), len(set(got_ids)))
+        for bid in expected_ids:
+            self.assertIn(bid, got_ids)
+
+        for item in tower_ui_v24.BUILTIN_PLAYBOOKS:
+            self.assertIn(item["kind"], tower_ui_v24.KB_KINDS)
+            self.assertLessEqual(len(item["title"]), 60, item["id"])
+            self.assertLessEqual(len(item["summary"]), 120, item["id"])
+            self.assertTrue(item["for_clients"], item["id"])
+            for cl in item["for_clients"]:
+                self.assertIn(cl, tower_ui_v24.KB_CLIENTS, (item["id"], cl))
+            sens = tower_ui_v24.detect_sensitive_kb(item["title"], item["summary"], item["body"])
+            self.assertFalse(sens["has_sensitive"], (item["id"], sens["matches"]))
+
+        # Default 6 seeded playbooks -> catchup --client dsh returns only dsh + all (3 lines), zero bloat
+        default_seed = [
+            "builtin-cc-watchdog",
+            "builtin-dsh-watchdog",
+            "builtin-agy-watch",
+            "builtin-codex-collab",
+            "builtin-win-python",
+            "builtin-large-box",
+        ]
+        box6 = self.base / "proj6" / "mailbox"
+        box6.parent.mkdir(parents=True)
+        np6 = self.backend.new_project({
+            "label": "ProjSix",
+            "goal": "Verify default 6 seed",
+            "root": str(box6),
+            "mode": "team",
+            "members": ["hub", "cc", "dsh"],
+            "seed_gkb": default_seed,
+        })
+        self.assertTrue(np6["ok"], np6)
+        self.assertEqual(np6["seeded_kb"], 6)
+        cu_dsh = _cli("--root", str(box6), "catchup", "--me", "dsh", "--client", "dsh", "--no-pulse").stdout
+        self.assertIn("DeepSeek Harness (DSH)", cu_dsh)
+        self.assertIn("Windows 终端 python", cu_dsh)
+        self.assertIn("大信箱防上下文膨胀", cu_dsh)
+        self.assertNotIn("Claude Code 后台看门狗", cu_dsh)
+        self.assertNotIn("Antigravity (AGY)", cu_dsh)
+        self.assertNotIn("Codex 节点查信", cu_dsh)
+
+        # v3.2.0: even with ALL 11 builtins + 3 new 'all' entries (11 matching dsh > 8 cap),
+        # client-specific DSH watchdog still ranks ahead of generic 'all' entries in catchup!
+        box11 = self.base / "proj11" / "mailbox"
+        box11.parent.mkdir(parents=True)
+        np11 = self.backend.new_project({
+            "label": "ProjEleven",
+            "goal": "Verify client-first catchup sort",
+            "root": str(box11),
+            "mode": "team",
+            "members": ["hub", "cc", "dsh"],
+            "seed_gkb": expected_ids,
+        })
+        self.assertTrue(np11["ok"], np11)
+        self.assertEqual(np11["seeded_kb"], 11)
+        for k in range(1, 4):
+            _cli(
+                "--root", str(box11), "kb", "add", "--me", "hub",
+                "--title", f"项目通用新规 {k}", "--kind", "convention",
+                "--summary", f"额外通用条目 {k}", "--for", "all",
+            )
+        cu_dsh11 = _cli("--root", str(box11), "catchup", "--me", "dsh", "--client", "dsh", "--no-pulse").stdout
+        self.assertIn("DeepSeek Harness (DSH)", cu_dsh11)
+        self.assertIn("另余 3 条", cu_dsh11)
+
+    def test_v320_scan_cache_warm_snapshot_and_badge_ico(self):
+        import struct
+        import tower_shell as shell
+
+        # 1. Incremental disk scan cache lives strictly outside mailbox and detects new/edited letters
+        cache_dir = self.base / "scan-cache-test"
+        tower.set_cache_dir(cache_dir)
+        tower._MEM_CACHE.clear()
+        _cli("--root", str(self.box), "send", "--me", "hub", "--to", "coder", "--subject", "缓存第一封", "--text", "hello")
+        s1 = tower.scan_mailbox("", "ProjOne", str(self.box), human="owner")
+        self.assertEqual(s1["total_letters"], 1)
+        self.assertTrue(list(cache_dir.glob("scan-*.json")))
+        self.assertFalse((self.box / "scan-cache").exists())
+
+        # Simulate process restart: clear memory cache, reload from disk cache
+        tower._MEM_CACHE.clear()
+        s2 = tower.scan_mailbox("", "ProjOne", str(self.box), human="owner")
+        self.assertEqual(s2["total_letters"], 1)
+        self.assertEqual(s2["timeline"][0]["subject"], "缓存第一封")
+
+        # Add a second letter & receipt -> incremental cache immediately picks both up
+        _cli("--root", str(self.box), "inbox", "--me", "coder", "--ack", "--text")
+        _cli("--root", str(self.box), "send", "--me", "coder", "--to", "hub", "--subject", "缓存第二封", "--text", "reply")
+        s3 = tower.scan_mailbox("", "ProjOne", str(self.box), human="owner")
+        self.assertEqual(s3["total_letters"], 2)
+        self.assertEqual({m["subject"] for m in s3["timeline"]}, {"缓存第一封", "缓存第二封"})
+        rows3 = {m["who"]: m for m in s3["member_rows"]}
+        self.assertEqual(rows3["coder"]["unread_count"], 0)
+        self.assertEqual(rows3["hub"]["unread_count"], 1)
+
+        # 2. Warm VM snapshot serves tray-reopen requests without rescanning, triggers async refresh, and invalidates on write
+        self.backend.vm(full=False)
+        calls, bg_hits = [], []
+        orig_vm = self.backend._vm
+        orig_bg = self.backend._trigger_bg_vm_refresh
+        try:
+            self.backend._vm = lambda idx: (calls.append(idx), orig_vm(idx))[1]
+            self.backend._trigger_bg_vm_refresh = lambda: bg_hits.append(1)
+            v_fast = self.backend.vm(full=True, max_age=15.0)
+            self.assertEqual(calls, [])
+            self.assertEqual(bg_hits, [1])
+            self.assertEqual(v_fast["projects"][0]["total"], 2)
+            self.backend.invalidate_vm_cache()
+            v_fresh = self.backend.vm(full=True, max_age=15.0)
+            self.assertEqual(calls, [0])
+            self.assertEqual(v_fresh["projects"][0]["total"], 2)
+        finally:
+            self.backend._vm = orig_vm
+            self.backend._trigger_bg_vm_refresh = orig_bg
+
+        # 3. Multi-size PNG-in-ICO serif M generator (Windows)
+        if shell.NT:
+            ico_data = shell.build_badge_ico()
+            self.assertEqual(ico_data[:6], struct.pack("<HHH", 0, 1, 5))
+            ico_path = self.base / "tower.ico"
+            self.assertTrue(shell.ensure_badge_ico(ico_path, notify_shell=False))
+            self.assertFalse(shell.ensure_badge_ico(ico_path, notify_shell=False))
+            self.assertEqual(ico_path.read_bytes(), ico_data)
+            # Verify wear_badge(force=True) nudges icon via distinct twin HICON and leaves canonical badge active
+            import ctypes
+            from ctypes import wintypes as W
+            u = ctypes.WinDLL("user32")
+            u.CreateWindowExW.restype = W.HWND
+            u.CreateWindowExW.argtypes = [W.DWORD, W.LPCWSTR, W.LPCWSTR, W.DWORD] + [ctypes.c_int] * 4 + [W.HWND, W.HMENU, W.HINSTANCE, W.LPVOID]
+            u.DestroyWindow.argtypes = [W.HWND]
+            hwnd = u.CreateWindowExW(0, "STATIC", "badge force test", 0, 0, 0, 10, 10, None, None, None, None)
+            self.assertTrue(hwnd)
+            try:
+                self.assertTrue(shell.wear_badge(hwnd))
+                self.assertFalse(shell.wear_badge(hwnd))
+                self.assertTrue(shell.wear_badge(hwnd, force=True))
+                self.assertFalse(shell.wear_badge(hwnd))
+            finally:
+                u.DestroyWindow(hwnd)
 
     def test_project_kb_global_kb_search_wizard_and_lan_403(self):
         # 1. Global library starts with builtins
@@ -536,8 +715,9 @@ class TestV310FrontendContract(unittest.TestCase):
     def test_html_tokens_and_node_build_prompt_with_kb(self):
         html = (ROOT / "extras" / "tower_ui_v24.html").read_text(encoding="utf-8")
         for token in (
-            'id="kbBg"', 'data-kbopen="project"', 'data-kbopen="global"',
-            'data-dtokb=', '全局武器库', '一键脱敏为通用占位符', '沉淀进共享库', 'kbCurList',
+            # 3.2.0 换了界面，字样跟着换；每一项对应的功能都还在
+            "function kbOpen(", "tab:'p'", "tab:'g'", "function topicKb(",
+            '共享库', '全局武器库', '换成了通用写法', "op:'check_redact'", '放进共享库', 'function kbList(',
         ):
             self.assertIn(token, html)
 
@@ -565,7 +745,7 @@ const out = buildNewProjPrompt({
   mode: 'team', name: 'Demo', goal: 'Ship', me: 'hub',
   kbItems: [{kind: 'watchdog', for_clients: ['claude-code'], title: '大箱看门狗', summary: 'timeout 120s'}]
 });
-if (!out.includes('v3.1.0')) throw new Error('missing v3.1.0');
+if (!out.includes('v3.2.0')) throw new Error('missing v3.2.0');
 if (!out.includes('开局参考经验')) throw new Error('missing kb section');
 if (!out.includes('大箱看门狗')) throw new Error('missing kb item');
 console.log('NODE_V310_OK');

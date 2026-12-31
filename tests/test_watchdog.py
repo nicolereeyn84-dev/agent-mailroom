@@ -131,6 +131,40 @@ class WatchdogTests(unittest.TestCase):
         first.stdout.close()
         first.stderr.close()
 
+    def test_root_path_variants_share_lock_for_status_and_stop(self):
+        self.read_all()
+        live = subprocess.Popen(
+            [sys.executable, str(WATCHDOG), "--root", str(self.box), "--me", "claude-code", "--bg",
+             "--poll-seconds", "1", "--poll-minutes", "5"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", env=self.env,
+        )
+        try:
+            time.sleep(1.8)
+            trailing = str(self.box) + os.sep
+            fwd_slash = str(self.box).replace("\\", "/") + "/"
+            for variant in (trailing, fwd_slash):
+                st = json.loads(subprocess.run(
+                    [sys.executable, str(WATCHDOG), "--root", variant, "--me", "claude-code", "--status"],
+                    capture_output=True, text=True, encoding="utf-8", timeout=10, env=self.env,
+                ).stdout)
+                self.assertTrue(st["running"], (variant, st))
+                self.assertEqual(st["pid"], live.pid)
+
+            stop_r = json.loads(subprocess.run(
+                [sys.executable, str(WATCHDOG), "--root", fwd_slash, "--me", "claude-code", "--stop"],
+                capture_output=True, text=True, encoding="utf-8", timeout=10, env=self.env,
+            ).stdout)
+            self.assertTrue(stop_r["stopped"], stop_r)
+            self.assertTrue(stop_r["had_active_poller"], stop_r)
+            out_s, _ = live.communicate(timeout=20)
+            self.assertEqual(live.returncode, 0)
+            self.assertIn("[WATCHDOG:STOPPED]", out_s)
+        finally:
+            if live.poll() is None:
+                live.kill()
+                live.communicate()
+
 
 if __name__ == "__main__":
     unittest.main()
